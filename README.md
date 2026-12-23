@@ -35,10 +35,10 @@ source .venv/bin/activate
 > Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 > ```
 
-Instalar la dependencia necesaria para descargar los datos:
+Instalar las dependencias necesarias para descargar los datos y ejecutar la libreta:
 
 ```
-pip install modelscope[framework]
+pip install "modelscope[framework]" ipykernel
 ```
 
 Para salir del environment, en cualquier sistema (opcional):
