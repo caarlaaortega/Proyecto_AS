@@ -7,11 +7,12 @@ library(tuneR)   # readWave. Ojo: tuneR::downsample NO filtra y produce aliasing
 # 44100 Hz; Urban, 305 de 306 a 48000 Hz. De 96 a 320 kbps. A 22050 Hz todos
 # quedan con la misma frecuencia y por debajo del corte de los mp3 de 96-128 kbps.
 FS_OBJ    <- 22050   # Hz. Banda útil: hasta fs/2 = 11025 Hz
-RMS_OBJ   <- 0.1     # RMS común a todas las canciones (= -20 dBFS)
+RMS_OBJ   <- 0.03    # RMS común a todas las canciones (-30 dBFS: deja margen a los picos)
 UMBRAL_DB <- -60     # silencio: ventanas 60 dB por debajo de la más fuerte
 DUR_SEG   <- 5       # s por fragmento
 N_SEG     <- 6       # fragmentos por canción en test (6 x 5 = 30 s)
 POR_CLASE <- 1280    # fragmentos por género en train (igual en todos)
+P_TRAIN   <- 0.7     # 70 % train, 30 % test, por canciones
 
 
 # LISTADO: recorre todo el árbol y saca el género de la ruta --------------------
@@ -83,8 +84,7 @@ normalizar <- function(fichero, fs = FS_OBJ, rms_obj = RMS_OBJ,
   x <- x[((min(suena) - 1) * wl + 1):(max(suena) * wl)]
   
   # 5. Mismo RMS para todas: UNA ganancia constante por canción.
-  #    En coma flotante no importa que algún pico pase de 1. Si se guarda en
-  #    wav de 16 bits, esos picos se recortan: bajar antes rms_obj.
+  #    Con 0.03 caben picos 33 veces mayores que el RMS sin recortarse en wav.
   x * rms_obj / sqrt(mean(x^2))
 }
 
@@ -99,6 +99,12 @@ trocear <- function(x, fs = FS_OBJ, dur = DUR_SEG, n = N_SEG) {
   if (n < 1) stop("Canción de menos de ", dur, " s")
   inicio <- floor((seq_len(n) - 0.5) * length(x) / n - w / 2)
   sapply(inicio, function(i) x[i + seq_len(w)])
+}
+
+# TRUE = train, FALSE = test. Reparte canciones enteras dentro de cada género.
+separar_train <- function(canciones, p = P_TRAIN) {
+  ave(canciones$codigo, canciones$codigo,
+      FUN = function(g) sample(length(g)) <= round(p * length(g))) == 1
 }
 
 # Cuántos fragmentos sacar de cada canción. Necesita las columnas genero, train
@@ -125,14 +131,52 @@ repartir_fragmentos <- function(canciones, por_clase = POR_CLASE,
 }
 
 
+# 7. EXPORTAR: normaliza, trocea y guarda cada fragmento en un wav -------------
+# Crea carpeta/0001_01.wav, 0001_02.wav... (canción_fragmento) y devuelve el
+# índice, con una fila por fragmento. La columna id sirve para juntar después
+# las características que calcule cada persona.
+exportar_trozos <- function(canciones, raiz = NULL, carpeta = "trozos") {
+  if (length(list.files(carpeta, pattern = "\\.wav$")) > 0)
+    stop("Ya hay trozos en '", carpeta, "'. Borra esa carpeta para repetir.")
+  dir.create(carpeta, showWarnings = FALSE, recursive = TRUE)
+  rutas <- canciones$fichero
+  if (!is.null(raiz)) {
+    rel   <- sub("^.*?/(?=[12]_[^/]*/\\d+_)", "", rutas, perl = TRUE)
+    rutas <- file.path(raiz, rel)
+  }
+  faltan <- sum(!file.exists(rutas))
+  if (faltan > 0) stop("No se encuentran ", faltan, " audios. Revisa la ruta.")
+  
+  indice <- vector("list", nrow(canciones))
+  for (i in seq_len(nrow(canciones))) {
+    if (i %% 100 == 0) message(i, " de ", nrow(canciones), " canciones")
+    if (canciones$n_frag[i] < 1) next
+    seg <- tryCatch(trocear(normalizar(rutas[i]), n = canciones$n_frag[i]),
+                    error = function(e) { message("Fallo en ", rutas[i], ": ",
+                                                  conditionMessage(e)); NULL })
+    if (is.null(seg)) next
+    if (max(abs(seg)) > 1) message("Picos recortados en ", rutas[i])
+    id <- sprintf("%04d_%02d", i, seq_len(ncol(seg)))
+    for (k in seq_along(id)) {
+      y <- pmax(pmin(round(seg[, k] * 2^15), 2^15 - 1), -2^15)
+      writeWave(Wave(left = y, samp.rate = FS_OBJ, bit = 16),
+                file.path(carpeta, paste0(id[k], ".wav")))
+    }
+    indice[[i]] <- data.frame(id = id, cancion = sprintf("%04d", i),
+                              genero = canciones$genero[i],
+                              train = canciones$train[i],
+                              archivo = paste0(id, ".wav"))
+  }
+  do.call(rbind, indice)
+}
+
+
 # USO -------------------------------------------------------------------------
-# canciones <- listar_canciones("ruta/a/music_genre")
-# info      <- auditar(canciones$fichero)
-# ... limpiar y separar train/test por canción -> limpias ...
-#
-# limpias$duracion <- info$duracion[match(limpias$fichero, info$fichero)]
+# limpias <- readRDS("limpias.rds")      # canciones ya auditadas y sin copias
 # set.seed(123)
+# limpias$train  <- separar_train(limpias)
 # limpias$n_frag <- repartir_fragmentos(limpias)
+# saveRDS(limpias, "limpias.rds")
 #
-# x   <- normalizar(limpias$fichero[1])
-# seg <- trocear(x, n = limpias$n_frag[1])     # una columna por fragmento
+# indice <- exportar_trozos(limpias, raiz = "ruta/a/los/audios")
+# write.csv(indice, "indice_trozos.csv", row.names = FALSE)

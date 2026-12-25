@@ -1,0 +1,83 @@
+---
+title: "obtener_fragmentos"
+output: html_document
+---
+
+```{r}
+source("./normalizar/normaliza_audio.R")
+
+
+canciones <- listar_canciones("./data/audio") 
+info      <- auditar(canciones$fichero) #que salgan avisos nos la pela, no os rayeis
+
+table(canciones$genero, useNA = "ifany")/sum(table(canciones$genero, useNA = "ifany"))  # canciones por clase vemos que está super desbalanceado, pero no pasa na porque los trocitos los cogemos todos iguales [mirar más abajo]
+canciones[is.na(canciones$genero), ]       # debería salir vacío
+
+
+# ESTO ES LO QUE VA A USAR COMO ORDEN PARA TROCEAR Y COGER 
+limpias <- readRDS("limpias.rds")
+table(limpias$genero, limpias$train)
+tapply(limpias$n_frag[limpias$train], limpias$genero[limpias$train], sum)
+```
+
+
+Esta celda nos trocea TODAS las canciones
+
+```{r}
+# ESTO TARDA MUCHO > 20 mins y algo de espacio. 
+indice <- exportar_trozos(limpias, raiz = "./data/audio")
+write.csv(indice, "indice_trozos.csv", row.names = FALSE)
+file.copy("indice_trozos.csv", "trozos/indice_local.csv")   # para que el Rmd también te sirva a ti
+```
+
+
+```{r}
+length(unique(indice$cancion))           # 2005
+```
+Separamos ahora en train y test:
+
+```{r}
+indice <- read.csv("indice_trozos.csv")
+
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+
+
+```
+## Ejemplo de como acceder a canciones
+
+```{r}
+rutas_train <- file.path("trozos", train$archivo)
+
+# leer un trozo
+w <- readWave(rutas_train[1])
+x <- w@left / 2^15       # la señal
+fs <- w@samp.rate        # 22050
+train$genero[1]          # su género
+```
+
+## Otras selecciones que se pueden hacer
+```{r}
+train_rock <- train[train$genero == "Rock", ]          # solo Rock de train
+una        <- train[train$cancion == train$cancion[1], ]   # todos los trozos de una canción
+length(unique(train$cancion))                          # cuántas canciones distintas hay en train
+```
+
+
+## Para escuchar segmentos de canciones
+
+jajjaja que divertido es esto
+```{r}
+library(tuneR)
+
+escuchar <- function(archivo) {
+  w <- normalize(readWave(file.path("trozos", archivo)), unit = "16", level = 0.9)
+  tmp <- tempfile(fileext = ".wav")
+  writeWave(w, tmp)
+  system2("afplay", tmp) # En mac (comentad o descomentad según toque)
+  # En windows: shell.exec(tmp)
+}
+
+escuchar(train$archivo[8000]) #alrededor del 8000 y en adelante es besos mojados jañdfljañdlfja
+```
+
