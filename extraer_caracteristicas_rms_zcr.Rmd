@@ -1,0 +1,302 @@
+---
+title: "Extracción de características: energía y ZCR"
+output: html_document
+---
+
+```{r, message=FALSE, warning=FALSE}
+library(tuneR)     # readWave
+library(seewave)   # zcr
+```
+
+## Cargar train y test
+
+```{r}
+indice <- read.csv("indice_trozos.csv")
+
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+
+length(unique(train$cancion))   # canciones distintas en train
+length(unique(test$cancion))    # canciones distintas en test
+length(unique(indice$cancion))  #2005
+```
+
+## Ejemplo: Leer y escuchar un trozo
+
+```{r}
+rutas_train <- file.path("trozos", train$archivo)
+
+w  <- readWave(rutas_train[1])
+x  <- w@left / 2^15       # la señal
+fs <- w@samp.rate         # 22050
+train$genero[1]           # su género
+
+escuchar <- function(archivo) {
+  w <- normalize(readWave(file.path("trozos", archivo)), unit = "16", level = 0.9)
+  tmp <- tempfile(fileext = ".wav")
+  writeWave(w, tmp)
+  system2("afplay", tmp) # En mac (comentad o descomentad según toque)
+  # En windows: shell.exec(tmp)
+}
+
+# escuchar(train$archivo[1])   # comentado para que no suene al hacer Knit
+```
+
+# Energía (RMS) y Zero-Crossing Rate (ZCR)
+
+## Calcular Energía (RMS)
+
+El RMS mide la intensidad del sonido: es la raíz de la media de los cuadrados de la señal.
+
+$$RMS = \sqrt{\frac{1}{N}\sum_{n=1}^{N} x_n^2}$$
+
+Lo calculamos por ventanas de unos 100 ms, ya que en el Tema 4 se indica que para música conviene una duración mayor que para voz.
+
+```{r}
+# -------------- Longitud de ventana
+# Como queremos ventanas de 100ms
+# FS_OBJ <- 22050 * 0.1 = 2205
+# Usamos 2204 que es par para que la mitad sea entera
+wlen <- 2204   
+ovlp <- 50     # solapamiento (%)
+
+# Devuelve el RMS de cada ventana
+calcular_rms <- function(x) {
+  inicios <- seq(1, length(x) - wlen + 1, by = wlen / 2)   # inicio de cada ventana (50 % de solapamiento)
+  rms <- numeric(length(inicios))
+
+  for (j in 1:length(inicios)) {
+    v <- x[inicios[j]:(inicios[j] + wlen - 1)]   # muestras de la ventana
+    rms[j] <- sqrt(mean(v^2))                    # su RMS
+  }
+  rms
+}
+
+RMS <- calcular_rms(x)
+head(RMS)
+length(RMS)   # 99 ventanas
+plot(RMS, type = "l", xlab = "Ventana", ylab = "RMS")
+
+mean(RMS)     # rms_media de este trozo
+sd(RMS)       # rms_sd de este trozo
+```
+
+En este caso por ejemplo:
+
+-   la media es de 0.008969. Como la canción entera está normalizada a 0.03 (RMS_OBJ) podríamos concluir que es un trozo suave de la canción.
+
+-   la desviación típica es 0.0046 que indica cuánto cambia la intensidad a lo largo de los 5 segundos. Si la comparamos con la media (0.0046/0.0090=0.51), la intensidad varía un 51% respecto a su media, que es bastante.
+
+-   Posible conclusión: el trozo es suave o flojo en general, pero el volumen no es constante.
+
+## Calcular Zero Crossing Rate
+
+Usamos la función `zcr` de `seewave`, como en clase.
+
+```{r}
+ZCR <- zcr(x, fs, wl = wlen, ovlp = ovlp, plot = FALSE)
+head(ZCR)    # columna 1: tiempo, columna 2: ZCR
+
+mean(ZCR[, 2])   # zcr_media de este trozo
+sd(ZCR[, 2])     # zcr_sd de este trozo
+```
+
+En este caso
+
+-   En la primera ventana la señal cambia de signo en un 4.7% de las muestras, y en todo el trozo, en un 6.5% de media. Son valores bajos, lo que puede indicar que predominan los sonidos graves o medios y que hay poco ruido.
+
+-   La desviación típica es 0.029, un 44% de la media, así que el tipo de sonido también cambia dentro del trozo.
+
+### Ejemplo: Comparación de dos géneros
+
+```{r, fig.width=12, fig.height=7}
+train_symphony <- train[train$genero == "Symphony", ]
+train_rock     <- train[train$genero == "Rock", ]
+
+w1 <- readWave(file.path("trozos", train_symphony$archivo[1]))
+w2 <- readWave(file.path("trozos", train_rock$archivo[1]))
+
+#escuchar(train_symphony$archivo[1])
+#escuchar(train_rock$archivo[1])
+
+par(mfrow = c(2, 3))
+
+# Symphony
+plot(w1, main = "Symphony: original")
+plot(calcular_rms(w1@left / 2^15), type = "l", main = "Symphony: RMS",
+     xlab = "Ventana", ylab = "RMS")
+zcr(w1@left, fs, wl = wlen, ovlp = ovlp, type = "l", main = "Symphony: ZCR",
+    xlab = "Tiempo (s)")
+
+# Rock
+plot(w2, main = "Rock: original")
+plot(calcular_rms(w2@left / 2^15), type = "l", main = "Rock: RMS",
+     xlab = "Ventana", ylab = "RMS")
+zcr(w2@left, fs, wl = wlen, ovlp = ovlp, type = "l", main = "Rock: ZCR",
+    xlab = "Tiempo (s)")
+```
+
+## Resumir los trozos
+
+El clasificador necesita una fila de números por trozo, así que necesitamos resumir las curvas anteriores.
+
+-   `rms_media`: intensidad media.
+-   `rms_sd`: cuánto cambia la intensidad.
+-   `rms_bajo`: proporción de ventanas con RMS por debajo de la media.
+-   `zcr_media`: alto si el sonido es agudo o ruidoso, bajo si es grave.
+-   `zcr_sd`: cuánto cambia el ZCR.
+
+```{r}
+# Recibe el nombre del archivo y devuelve sus 5 características
+extraer <- function(archivo) {
+  w <- readWave(file.path("trozos", archivo))
+  x <- w@left / 2^15
+
+  RMS <- calcular_rms(x)
+  ZCR <- zcr(x, w@samp.rate, wl = wlen, ovlp = ovlp, plot = FALSE)[, 2]
+
+  c(rms_media = mean(RMS),
+    rms_sd    = sd(RMS),
+    rms_bajo  = mean(RMS < mean(RMS)),
+    zcr_media = mean(ZCR),
+    zcr_sd    = sd(ZCR))
+}
+
+# Un trozo
+extraer(train$archivo[1])
+
+# Todos los trozos de una canción (una fila por trozo)
+una <- train[train$cancion == train$cancion[1], ]
+t(sapply(una$archivo, extraer))
+```
+
+## Extraer las características de todos los trozos
+
+Extraemos las características de todos los trozos, de train y de test, porque el clasificador las necesitará en ambos. Cada trozo se procesa por separado, así que no pasa información de un conjunto a otro. El análisis posterior se hace solo con train.
+
+```{r}
+if (!file.exists("caracteristicas_rms_zcr.csv")) {
+  resultados <- matrix(NA, nrow = nrow(indice), ncol = 5)   # una fila por trozo
+  colnames(resultados) <- c("rms_media", "rms_sd", "rms_bajo", "zcr_media", "zcr_sd")
+
+  for (i in 1:nrow(indice)) {
+    resultados[i, ] <- extraer(indice$archivo[i])
+    if (i %% 1000 == 0) message(i, " de ", nrow(indice))    # para ver por dónde va
+  }
+
+  # Juntamos la información de cada trozo con sus características y guardamos
+  caracteristicas <- cbind(indice[, c("id", "cancion", "genero", "train")], resultados)
+  write.csv(caracteristicas, "caracteristicas_rms_zcr.csv", row.names = FALSE)
+}
+
+caracteristicas <- read.csv("caracteristicas_rms_zcr.csv")
+nrow(caracteristicas) == nrow(indice)   # debe dar TRUE
+head(caracteristicas)
+sum(is.na(caracteristicas))   # debe dar 0
+```
+
+# Diferencias entre géneros
+
+## Preparación
+
+Añadimos `rms_cv`, que es `rms_sd` dividida entre `rms_media`: indica cuánto cambia la intensidad respecto a su media. Es más útil que `rms_media`, porque todas las canciones se normalizaron al mismo RMS.
+
+```{r}
+# variación del RMS respecto a su media
+caracteristicas$rms_cv <- caracteristicas$rms_sd / caracteristicas$rms_media
+
+# solo train para analizar
+carac_train <- caracteristicas[caracteristicas$train, ]
+variables   <- c("rms_media", "rms_sd", "rms_cv", "rms_bajo", "zcr_media", "zcr_sd")
+```
+
+## Media por género
+
+```{r}
+medias <- aggregate(carac_train[, variables],
+                    by = list(genero = carac_train$genero), FUN = mean)
+medias[, -1] <- round(medias[, -1], 4)   # redondear todo menos el género
+
+medias[order(medias$zcr_media), ]        # de menor a mayor ZCR
+```
+
+## Boxplots
+
+Los géneros salen ordenados por su mediana. Cuanto menos se solapen las cajas, mejor separa esa característica.
+
+```{r,fig.width=10, fig.height=10}
+par(mfrow = c(3, 2), mar = c(9, 4, 3, 1))
+
+for (v in variables) {
+  orden <- reorder(carac_train$genero, carac_train[, v], FUN = median)
+  boxplot(carac_train[, v] ~ orden, las = 2, xlab = "", ylab = "",
+          main = v, outline = FALSE)   # outline = FALSE no dibuja los atípicos
+}
+```
+
+## ¿Qué característica diferencia mejor los géneros?
+
+El $R^2$ indica qué parte de la variación de cada característica se explica por el género: 0 es nada y 1 es todo.
+
+```{r}
+r2 <- numeric(length(variables))
+names(r2) <- variables
+
+for (v in variables) {
+  modelo <- lm(carac_train[, v] ~ carac_train$genero)
+  r2[v]  <- summary(modelo)$r.squared
+}
+
+round(sort(r2, decreasing = TRUE), 3)   # de mejor a peor
+```
+
+### Posición media de cada género
+
+Los géneros que salen cerca serán difíciles de separar con estas dos características.
+
+```{r, fig.width=8, fig.height=6}
+plot(medias$zcr_media, medias$rms_cv, pch = 19,
+     xlim = range(medias$zcr_media) * c(0.8, 1.2),   # espacio para los nombres
+     ylim = range(medias$rms_cv) * c(0.9, 1.1),
+     xlab = "ZCR medio", ylab = "Variación del RMS")
+text(medias$zcr_media, medias$rms_cv, labels = medias$genero, pos = 3, cex = 0.8)
+```
+
+### Todos los trozos de cada género
+
+Las líneas rojas son las medianas de train.
+
+```{r, fig.width=14, fig.height=6}
+corte_rms <- median(carac_train$rms_cv)
+corte_zcr <- median(carac_train$zcr_media)
+
+par(mfrow = c(2, 5), mar = c(4, 4, 3, 1))
+for (g in unique(carac_train$genero)) {
+  d <- carac_train[carac_train$genero == g, ]
+  plot(d$zcr_media, d$rms_cv, pch = 16, cex = 0.5, main = g,
+       xlim = range(carac_train$zcr_media), ylim = range(carac_train$rms_cv),
+       xlab = "ZCR medio", ylab = "Variación del RMS")
+  abline(v = corte_zcr, h = corte_rms, lty = 2, col = "red")
+}
+```
+
+### Porcentaje de trozos en cada zona
+
+Cada fila suma 100. Si un género se reparte cerca del 25 % en cada zona, estas dos características no lo distinguen.
+
+```{r}
+rms_nivel <- ifelse(carac_train$rms_cv > corte_rms, "RMS variable", "RMS constante")
+zcr_nivel <- ifelse(carac_train$zcr_media > corte_zcr, "ZCR alto", "ZCR bajo")
+
+round(prop.table(table(carac_train$genero, paste(rms_nivel, "-", zcr_nivel)),
+                 margin = 1) * 100, 1)
+```
+
+## Conclusiones
+
+-   **El ZCR diferencia mejor los géneros que el RMS.** La característica más útil es `zcr_sd` ($R^2 = 0.32$), seguida de `zcr_media` (0.20) y `rms_cv` (0.19). `rms_media` apenas aporta (0.03), como era de esperar tras normalizar todas las canciones al mismo RMS.
+-   **La música clásica se distingue del resto.** Sus cuatro géneros tienen las medianas más bajas de `zcr_sd` y las más altas de `rms_cv`: el tipo de sonido es más uniforme, pero la intensidad cambia más.
+-   **Solo es el género más característico:** el 88 % de sus trozos tiene un ZCR bajo y el 64 % combina RMS variable y ZCR bajo.
+-   **Rock e Indie tienen la intensidad más constante** (alrededor del 80 % de sus trozos) y son difíciles de separar entre sí.
+-   **Dance and house tiene el ZCR medio más alto,** probablemente por la percusión electrónica.
+-   **Pop, Urban y Soul/RnB se solapan mucho,** así que harán falta otras características para distinguirlos.
