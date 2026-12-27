@@ -1,0 +1,138 @@
+---
+title: "mfcc"
+output: html_document
+---
+
+```{r}
+#Cargo librerias
+library(tuneR)
+library(seewave)
+library(dplyr)
+library(tidyr)
+```
+
+```{r}
+#cargamos los datos y los visualizamos
+indice <- read.csv("trozos/indice_local.csv")
+
+indice$archivo <- file.path("trozos", indice$archivo)
+
+head(indice)
+```
+```{r}
+#probamos el mfcc con un trozo para analizar lo que obtenemos
+audio <- readWave(indice$archivo[1])
+
+mfcc_prueba <- melfcc(audio)
+
+dim(mfcc_prueba)
+
+head(mfcc_prueba)
+```
+Para comprobar el funcionamiento de la extracción de características,he calculado
+el MFCC de un fragmento de audio. La función `melfcc()` devuelve una matriz en la que
+cada fila representa una ventana temporal del fragmento y cada columna corresponde a
+un coeficiente MFCC.
+
+En este caso, el resultado obtenido tiene dimensiones **499 × 12**, es decir, se han
+obtenido 499 ventanas temporales y 12 coeficientes MFCC para cada una de ellas.
+
+Los coeficientes MFCC proporcionan información sobre la distribución de la energía en
+las distintas frecuencias del sonido y permiten caracterizar el timbre de la señal,
+por lo que son una característica útil para diferenciar géneros musicales.
+
+Sin embargo, esta matriz todavía no puede utilizarse directamente como entrada del
+modelo de clasificación, ya que cada fragmento tendría un número elevado de valores.
+Por ello, posteriormente se realizará una extracción de estadísticos (como la media y
+la desviación típica de cada coeficiente) para obtener un único vector de características
+representativo de cada fragmento.
+
+
+
+```{r}
+#creo la funcion que extrae el mfcc y une las caracteristicas en un único vector
+
+extraer_mfcc <- function(archivo){
+  
+  # Leer el fragmento de audio
+  audio <- readWave(archivo)
+  
+  # Calcular los coeficientes MFCC
+  mfcc <- melfcc(audio)
+  
+  # Calcular la media de cada coeficiente
+  medias <- apply(mfcc, 2, mean)
+  
+  # Calcular la desviación típica de cada coeficiente
+  desviaciones <- apply(mfcc, 2, sd)
+  
+  # Unir todas las características en un único vector
+  resultado <- c(medias, desviaciones)
+  
+  return(resultado)
+}
+```
+
+
+lo probamos con un trozo de una canción:
+```{r}
+prueba_mfcc <- extraer_mfcc(indice$archivo[1])
+
+prueba_mfcc
+```
+El resultado obtenido es un vector de 24 características, formado por la media y la desviación
+típica de los 12 coeficientes MFCC calculados previamente.
+
+Estas características proporcionan una representación fija del fragmento de audio,
+independientemente del número de ventanas temporales utilizadas durante el cálculo
+del MFCC. Esta transformación permite utilizar posteriormente estos valores como
+variables de entrada para el algoritmo de clasificación.
+
+separamos ahora los que son train y test
+
+```{r}
+train <- indice[indice$train == TRUE, ]
+
+test <- indice[indice$train == FALSE, ]
+
+dim(train)
+dim(test)
+```
+
+```{r}
+caract_mfcc_train <- matrix(
+  NA,
+  nrow = nrow(train),
+  ncol = 24
+)
+
+dim(caract_mfcc_train)
+```
+lo aplicamos a cada fragmento y gusrdamos los resultados. Esto tarda bastante que son casi 13k fragmentos de train...
+```{r}
+for(i in 1:nrow(train)){
+  
+  caract_mfcc_train[i, ] <- extraer_mfcc(train$archivo[i])
+  
+}
+
+print("acabé:)")
+```
+
+ponemos título a las  columnas, convertimos a dataframe y añadimos columna con elid y genero
+```{r}
+colnames(caract_mfcc_train) <- c(
+  paste0("mfcc", 1:12, "_media"),
+  paste0("mfcc", 1:12, "_sd")
+)
+
+caract_mfcc_train <- as.data.frame(caract_mfcc_train)
+
+caract_mfcc_train$archivo <- train$archivo
+caract_mfcc_train$genero <- train$genero
+```
+
+Los MFCC obtenidos representan la envolvente espectral del sonido y permiten caracterizar el timbre de cada fragmento. Se han utilizado 12 coeficientes MFCC y, para obtener un vector de características fijo, se han calculado la media y la desviación típica de cada coeficiente a lo largo del tiempo.
+
+
+Y con esto y un bizcocho... lista la mfcc.
