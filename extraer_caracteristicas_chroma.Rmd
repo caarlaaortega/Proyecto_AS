@@ -1,0 +1,11 @@
+---
+title: 'Extracción de características: Chroma Features'
+author: "Carla Ortega Fernández"
+date: "2026-12-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
