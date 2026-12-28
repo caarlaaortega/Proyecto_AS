@@ -1,0 +1,241 @@
+---
+title: "spectral_rolloff"
+output: html_document
+---
+
+```{r, message=FALSE, warning=FALSE}
+library(tuneR)     # readWave
+library(seewave)   # ftwindow 
+```
+
+## Cargar train y test
+
+```{r}
+indice <- read.csv("indice_trozos.csv")
+
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+
+length(unique(train$cancion))   # canciones distintas en train
+length(unique(test$cancion))    # canciones distintas en test
+length(unique(indice$cancion))  #2005
+```
+
+## Ejemplo: Leer y escuchar un trozo
+
+```{r}
+rutas_train <- file.path("trozos", train$archivo)
+
+w  <- readWave(rutas_train[1])
+x  <- w@left / 2^15       # la señal
+fs <- w@samp.rate         # 22050
+train$genero[1]           # su género
+cat("Duración:", length(x)/fs , "segundos.\n")  # Comprobación
+cat("Frecuencia de muestreo:", fs, "Hz")
+
+escuchar <- function(archivo) {
+  w <- normalize(readWave(file.path("trozos", archivo)), unit = "16", level = 0.9)
+  tmp <- tempfile(fileext = ".wav")
+  writeWave(w, tmp)
+  # system2("afplay", tmp)    En mac (comentad o descomentad según toque)
+  shell.exec(tmp) # En windows:
+}
+
+# escuchar(train$archivo[1])
+```
+
+# Spectral Rolloff
+
+## ¿Qué es?
+
+El *spectral rolloff* es la frecuencia por debajo de la cual se concentra un porcentaje $p$ del espectro de una señal. Usamos $p = 0.85$ (valor habitual en clasificación de géneros musicales).
+
+Por ejemplo, si el rolloff de una ventana es de 3000 Hz, significa que el 85 % de la suma de amplitudes está entre 0 y 3000 Hz, y el 15 % restante por encima.
+
+## ¿Cómo se calcula?
+
+Primero dividimos la señal en ventanas y aplicamos a cada una de ellas una ventana de Hanning $h(n)$ y la transformada discreta de Fourier:
+
+$$X(k) = \sum_{n=0}^{N-1} x(n)\, h(n)\, e^{-i 2\pi k n / N}, \qquad k = 0, 1, \dots, \frac{N}{2} - 1$$
+
+Cada índice $k$ corresponde a la frecuencia
+
+$$f_k = \frac{k \, f_s}{N}$$
+
+El rolloff es la frecuencia $f_R$, donde $R$ es el menor índice que cumple
+
+$$\sum_{k=0}^{R} |X(k)| \geq p \sum_{k=0}^{N/2-1} |X(k)|$$
+
+## Parámetros
+
+- Frecuencia de muestreo: $f_s = 22050$ Hz, así que analizamos frecuencias hasta unos $f_s/2 = 11025$ Hz.
+- Tamaño de ventana: $N = 2204$ muestras (unos 100 ms), con un solapamiento del 50 %.
+- Resolución en frecuencia: $\Delta f = f_s / N \approx 10$ Hz.
+- Umbral: $p = 0.85$.
+
+## ¿Para qué sirve?
+
+Indica hacia dónde se reparte el contenido en frecuencia, es decir, lo "brillante" que es un sonido:
+
+- **Rolloff bajo:** predominan las frecuencias graves y medias.
+- **Rolloff alto:** hay mucho contenido agudo, como platillos, percusión o ruido.
+
+## ¿Cómo lo usamos?
+
+Obtenemos un valor por ventana y resumimos cada trozo de 5 segundos con dos números:
+
+- `rolloff_media`: brillo medio del trozo.
+- `rolloff_sd`: cuánto cambia ese brillo a lo largo del trozo.
+
+## Caso de una sola ventana
+
+```{r, fig.height=6, fig.width=10}
+wlen <- 2204   # ventana de 100 ms
+p <- 0.85
+
+v <- x[1:wlen] * ftwindow(wlen, wn = "hanning")   # primera ventana
+amp  <- Mod(fft(v))[1:(wlen / 2)]                 # espectro de amplitud
+frec <- (0:(wlen / 2 - 1)) * fs / wlen            # frecuencias en Hz
+
+acumulado <- cumsum(amp) / sum(amp)               # va de 0 a 1
+R <- which(acumulado >= p)[1]                     # primer índice que llega al 85 %
+cat("Su rolloff es:", frec[R], "Hz")              # el rolloff en Hz
+
+par(mfrow = c(2, 1))
+
+plot(frec, amp, type = "l", xlab = "Frecuencia (Hz)", ylab = "Amplitud",
+     main = "Espectro de la primera ventana")
+abline(v = frec[R], col = "red", lty = 2)
+
+plot(frec, acumulado, type = "l", xlab = "Frecuencia (Hz)", ylab = "Proporción acumulada",
+     main = "Espectro acumulado")
+abline(h = p, v = frec[R], col = "red", lty = 2)
+
+par(mfrow = c(1, 1))
+```
+
+En la primera ventana el rolloff es de 1890.858 Hz: el 85 % del espectro (en amplitud) se concentra por debajo de esa frecuencia. Se ven picos claros en frecuencias graves y medias y muy poco contenido agudo.
+
+## Caso de todas las ventanas del trozo
+
+```{r}
+calcular_rolloff <- function(x, fs) {
+  inicios <- seq(1, length(x) - wlen + 1, by = wlen / 2)
+  frec    <- (0:(wlen / 2 - 1)) * fs / wlen
+  ventana <- ftwindow(wlen, wn = "hanning")
+  rolloff <- numeric(length(inicios))
+
+  for (j in 1:length(inicios)) {
+    v   <- x[inicios[j]:(inicios[j] + wlen - 1)] * ventana
+    amp <- Mod(fft(v))[1:(wlen / 2)]
+    rolloff[j] <- if (sum(amp) == 0) NA else   # NA si hay silencio total
+      frec[which(cumsum(amp) >= p * sum(amp))[1]]
+  }
+  rolloff
+}
+
+ROLL <- calcular_rolloff(x, fs)
+
+length(ROLL)               # 99 ventanas
+ROLL[1]                    # debe coincidir con el de antes
+mean(ROLL, na.rm = TRUE)   # rolloff_media
+sd(ROLL, na.rm = TRUE)     # rolloff_sd
+
+plot(ROLL, type = "l", xlab = "Ventana", ylab = "Rolloff (Hz)")
+```
+
+En este trozo el rolloff medio es de 3488.956 Hz, con una desviación típica de 1180.08 Hz (un 34 % de la media). El brillo del sonido cambia bastante en 5 segundos: empieza por debajo de 2000 Hz, se mantiene gran parte del tiempo entre 2500 y 4500 Hz y al final sube por encima de 7000 Hz porque casi no hay sonido y queda un ruido muy débil repartido por muchas frecuencias.
+
+
+## Guardamos en un csv
+
+```{r}
+# Recibe el nombre del archivo y devuelve sus 2 características
+extraer_rolloff <- function(archivo) {
+  w <- readWave(file.path("trozos", archivo))
+  ROLL <- calcular_rolloff(w@left / 2^15, w@samp.rate)
+
+  c(rolloff_media = mean(ROLL, na.rm = TRUE),
+    rolloff_sd    = sd(ROLL, na.rm = TRUE))
+}
+```
+
+```{r}
+if (!file.exists("caracteristicas_rolloff.csv")) {
+  resultados <- matrix(NA, nrow = nrow(indice), ncol = 2)   # una fila por trozo
+  colnames(resultados) <- c("rolloff_media", "rolloff_sd")
+
+  for (i in 1:nrow(indice)) {
+    resultados[i, ] <- extraer_rolloff(indice$archivo[i])
+    if (i %% 1000 == 0) message(i, " de ", nrow(indice))    # para ver por dónde va
+  }
+
+  # Juntamos la información de cada trozo con sus características y guardamos
+  df_rolloff <- cbind(indice[, c("id", "archivo", "cancion", "genero", "train")], resultados)
+  write.csv(df_rolloff, "caracteristicas_rolloff.csv", row.names = FALSE)
+}
+
+df_rolloff <- read.csv("caracteristicas_rolloff.csv")
+nrow(df_rolloff) == nrow(indice)   # debe dar TRUE
+head(df_rolloff)
+sum(is.na(df_rolloff))             # debería dar 0
+```
+
+
+## Guardemos en un dataframe
+
+```{r}
+# solo train
+train_rolloff <- df_rolloff[df_rolloff$train, ]
+
+caract_rolloff_train <- as.data.frame(train_rolloff[, c("rolloff_media", "rolloff_sd")])
+caract_rolloff_train$archivo <- file.path("trozos", train_rolloff$archivo)
+caract_rolloff_train$genero  <- train_rolloff$genero
+
+head(caract_rolloff_train)
+```
+
+## Análisis por géneros
+
+```{r}
+carac_train <- df_rolloff[df_rolloff$train, ]
+
+par(mfrow = c(1, 2), mar = c(9, 4, 3, 1))
+for (v in c("rolloff_media", "rolloff_sd")) {
+  orden <- reorder(carac_train$genero, carac_train[, v], FUN = median)
+  boxplot(carac_train[, v] ~ orden, las = 2, xlab = "", ylab = "Hz",
+          main = v, outline = FALSE)
+  print(summary(lm(carac_train[, v] ~ carac_train$genero))$r.squared)   # R2
+}
+par(mfrow = c(1, 1))
+```
+
+El género explica el 59 % de la variación de `rolloff_media` y el 50 % de la de `rolloff_sd` (datos de train).
+
+
+```{r, fig.width=8, fig.height=6}
+medias <- aggregate(carac_train[, c("rolloff_media", "rolloff_sd")],
+                    by = list(genero = carac_train$genero), FUN = mean)
+
+plot(medias$rolloff_media, medias$rolloff_sd, pch = 19,
+     xlim = range(medias$rolloff_media) * c(0.8, 1.2),   # espacio para los nombres
+     ylim = range(medias$rolloff_sd) * c(0.8, 1.15),
+     xlab = "Rolloff medio (Hz)", ylab = "Desviación del rolloff (Hz)")
+text(medias$rolloff_media, medias$rolloff_sd, labels = medias$genero, pos = 3, cex = 0.8)
+```
+
+
+La gráfica de posiciones medias muestra dos grupos claramente separados:
+
+- **Música clásica** (Solo, Chamber, Symphony y Opera): rolloff medio bajo (entre 1550 y 2750 Hz) y poca variación. Predominan las frecuencias graves y medias, y el brillo del sonido es bastante estable.
+- **Resto de géneros**: rolloff medio más alto (entre 4300 y 5800 Hz) y más variable, es decir, con más contenido agudo y más cambios dentro de cada trozo.
+
+Dentro de la clásica, **Solo** es el género más diferenciado (1550 Hz de media), mientras que Chamber y Symphony quedan muy juntos. En el otro grupo, **Indie, Rock y Pop** están muy próximos, igual que **Soul/RnB y Urban**. **Dance and house** tiene el rolloff medio más alto (unos 5800 Hz).
+
+## Conclusión final
+
+El spectral rolloff es una característica útil para la clasificación por géneros. Sirve sobre todo para distinguir la música clásica del resto.
+
+En cambio, no basta para separar géneros con un brillo parecido, como Indie, Rock y Pop. Para ellos habrá que combinarlo con otras características, como el RMS, el ZCR y los MFCC.
+
+Como limitación, en las ventanas casi silenciosas el rolloff puede tomar valores poco representativos, porque depende del reparto del espectro y no del volumen.
