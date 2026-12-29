@@ -195,6 +195,18 @@ dim(caract_chroma_train)
 dim(caract_chroma_test)
 ```
 
+## Representación gráfica
+
+Vamos a representar gráficamente para el conjunto de train las Chroma Features:
+
+```{r}
+library(tidyr)
+
+caract_chroma_train %>%
+  pivot_longer(., names_to = 'Chroma', values_to = 'Valor',
+               cols = 1:24, names_prefix = 'Chroma') %>%
+  separate(., Chroma, c('Nota', 'Calculo'), sep = '_')
+```
 
 
 
