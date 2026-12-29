@@ -1,0 +1,373 @@
+---
+title: "tempo y spectral centroid"
+author: "Javier Rodríguez"
+output: html_document
+---
+
+```{r, message=FALSE, warning=FALSE}
+library(tuneR)     # readWave
+library(seewave)   # ftwindow, spec, specprop
+library(av)        # leer los mp3 (solo para el tempo)
+```
+
+## Cargar train y test
+
+```{r}
+indice <- read.csv("indice_trozos.csv")
+
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+
+length(unique(indice$cancion))   # 2005
+nrow(indice)                     # 16341
+```
+
+# Spectral centroid
+
+## ¿Qué es?
+
+Es el "centro de masas" del espectro: la media de las frecuencias, ponderada por la amplitud de cada una. Se mide en Hz e indica lo brillante que es un sonido.
+
+- **Centroide bajo:** predominan los graves (un violonchelo, un piano suave).
+- **Centroide alto:** hay mucho contenido agudo (platillos, guitarras distorsionadas, voces con mucho aire).
+
+## ¿Cómo se calcula?
+
+Se divide la señal en ventanas de Hanning y en cada una se calcula la FFT, $X(k)$. Con $f_k = k f_s / N$, el centroide de la ventana es
+
+$$C = \frac{\sum_{k=0}^{N/2-1} f_k\,|X(k)|}{\sum_{k=0}^{N/2-1} |X(k)|}$$
+
+Usamos los mismos parámetros que en el RMS, el ZCR y el rolloff: ventanas de 2204 muestras (unos 100 ms, como recomienda el Tema 4 para música) con un solapamiento del 50 %. Cada fragmento de 5 s se resume con dos números:
+
+- `centroide_media`: brillo medio del fragmento.
+- `centroide_sd`: cuánto cambia ese brillo.
+
+```{r}
+wlen <- 2204   # ventana de 100 ms
+
+# Devuelve el centroide (Hz) de cada ventana
+calcular_centroide <- function(x, fs) {
+  inicios   <- seq(1, length(x) - wlen + 1, by = wlen / 2)
+  frec      <- (0:(wlen / 2 - 1)) * fs / wlen
+  ventana   <- ftwindow(wlen, wn = "hanning")
+  centroide <- numeric(length(inicios))
+
+  for (j in 1:length(inicios)) {
+    v   <- x[inicios[j]:(inicios[j] + wlen - 1)] * ventana
+    amp <- Mod(fft(v))[1:(wlen / 2)]
+    centroide[j] <- if (sum(amp) == 0) NA else   # NA si hay silencio total
+      sum(frec * amp) / sum(amp)
+  }
+  centroide
+}
+```
+
+## Comprobación
+
+Con señales de las que sabemos el resultado: un tono puro de 1000 Hz debe dar 1000 Hz, y un ruido blanco, la mitad de la banda ($f_s/4 \approx 5512$ Hz). Además, comparamos una ventana con `specprop()` de `seewave`.
+
+```{r}
+fs <- 22050
+t  <- (0:(5 * fs - 1)) / fs
+
+mean(calcular_centroide(sin(2 * pi * 1000 * t), fs))   # 1000 Hz
+
+set.seed(1)
+ruido <- rnorm(5 * fs)
+mean(calcular_centroide(ruido, fs))                    # unos 5512 Hz
+
+v <- ruido[1:wlen]
+calcular_centroide(v, fs)
+specprop(spec(v, f = fs, wl = wlen, wn = "hanning", plot = FALSE), f = fs)$cent
+```
+
+## Ejemplo con un fragmento
+
+```{r, fig.width=10, fig.height=6}
+w  <- readWave(file.path("trozos", train$archivo[1]))
+x  <- w@left / 2^15
+fs <- w@samp.rate
+CEN <- calcular_centroide(x, fs)
+
+length(CEN)              # 99 ventanas
+mean(CEN, na.rm = TRUE)  # centroide_media
+sd(CEN, na.rm = TRUE)    # centroide_sd
+
+par(mfrow = c(2, 1), mar = c(4, 4, 2, 1))
+plot((seq_along(x) - 1) / fs, x, type = "l", xlab = "Tiempo (s)", ylab = "Amplitud",
+     main = paste(train$id[1], "-", train$genero[1]))
+plot((seq_along(CEN) - 0.5) * wlen / 2 / fs, CEN, type = "l",
+     xlab = "Tiempo (s)", ylab = "Centroide (Hz)")
+par(mfrow = c(1, 1))
+```
+
+## Extracción en todos los fragmentos
+
+```{r}
+extraer_centroide <- function(archivo) {
+  w   <- readWave(file.path("trozos", archivo))
+  CEN <- calcular_centroide(w@left / 2^15, w@samp.rate)
+
+  c(centroide_media = mean(CEN, na.rm = TRUE),
+    centroide_sd    = sd(CEN, na.rm = TRUE))
+}
+
+if (!file.exists("centroide_por_trozo.csv")) {
+  resultados <- matrix(NA, nrow = nrow(indice), ncol = 2)   # una fila por trozo
+  colnames(resultados) <- c("centroide_media", "centroide_sd")
+
+  for (i in 1:nrow(indice)) {
+    resultados[i, ] <- extraer_centroide(indice$archivo[i])
+    if (i %% 1000 == 0) message(i, " de ", nrow(indice))
+  }
+  write.csv(data.frame(id = indice$id, resultados),
+            "centroide_por_trozo.csv", row.names = FALSE)
+}
+
+centroide <- read.csv("centroide_por_trozo.csv")
+stopifnot(identical(centroide$id, indice$id))   # mismos trozos y mismo orden
+```
+
+# Tempo (BPM)
+
+## ¿Qué es?
+
+Es la velocidad del pulso de la música, en pulsaciones por minuto (*beats per minute*). A 120 BPM hay un golpe cada 0,5 segundos.
+
+## ¿Cómo se calcula?
+
+En el Tema 4 se usa la autocorrelación para encontrar el periodo de la voz. Aquí la idea es la misma, pero no se busca el periodo de la onda, sino el de los **golpes**:
+
+1. **Curva de golpes.** Calculamos el espectro cada 10 ms, lo agrupamos en 40 bandas de frecuencia (escala mel) y medimos cuánto aumenta la energía respecto al instante anterior. Solo contamos los aumentos: cada vez que entra una nota o un golpe de batería, la curva tiene un pico.
+2. **Autocorrelación** de esa curva. Si los golpes se repiten cada $P$ segundos, hay un máximo en el retardo $P$.
+3. **Tempo:** $BPM = 60 / P$. Buscamos entre 40 y 220 BPM.
+
+Un ritmo que se repite cada 0,5 s también se repite cada 1 s, así que 120 y 60 BPM dan máximos parecidos. Para decidir, damos algo más de peso a los tempos cercanos a 120 BPM, que son los más habituales.
+
+## ¿Por qué no se calcula en los fragmentos de 5 segundos?
+
+En 5 segundos caben muy pocas pulsaciones (5 a 60 BPM), y el resultado es poco estable. Por eso el tempo se calcula **sobre la canción**, usando como máximo sus 3 minutos centrales, y el valor se repite en todos sus fragmentos. No pasa información de train a test, porque cada canción está entera en uno de los dos conjuntos.
+
+Cada canción se resume con tres números:
+
+- `tempo_bpm`: tempo de la canción.
+- `tempo_sd`: desviación típica del tempo medido en ventanas de 10 s. Es baja si el pulso es constante y alta si cambia o no está claro.
+- `tempo_fuerza`: altura del máximo de la autocorrelación. Cerca de 1, el pulso es muy marcado; cerca de 0, apenas hay pulso.
+
+Usamos el tempo de la canción entera en lugar de la media de las ventanas: si unas dan 75 y otras 150 (el mismo pulso contado de dos formas), la media sería 112, que no corresponde a nada.
+
+```{r}
+# 1. Curva de golpes: un valor cada 10 ms
+curva_golpes <- function(x, fs, wl = 1024, salto = 220, n_bandas = 40) {
+  inicios <- seq(1, length(x) - wl + 1, by = salto)
+  ventana <- ftwindow(wl, wn = "hanning")
+  tramas  <- sapply(inicios, function(i) x[i:(i + wl - 1)] * ventana)
+  amp     <- Mod(mvfft(tramas))[1:(wl / 2), ]          # una columna por instante
+
+  mel    <- 2595 * log10(1 + (0:(wl / 2 - 1)) * fs / wl / 700)
+  banda  <- cut(mel, n_bandas, labels = FALSE)
+  bandas <- log(1 + 1000 * sqrt(rowsum(amp^2, banda)) / (sd(x) * wl))
+
+  aumento <- bandas[, -1] - bandas[, -ncol(bandas)]
+  aumento[aumento < 0] <- 0                            # solo cuentan las subidas
+  list(golpes = colMeans(aumento), fr = fs / salto)    # fr: valores por segundo
+}
+
+# 2 y 3. Autocorrelación de la curva y tempo
+tempo_de_curva <- function(golpes, fr, bpm_min = 40, bpm_max = 220) {
+  if (is.na(sd(golpes)) || sd(golpes) == 0) return(c(bpm = NA, fuerza = NA))
+  k <- round(fr)
+  g <- golpes - stats::filter(golpes, rep(1 / k, k))   # quitar la media de 1 s
+  g <- g[!is.na(g)]
+
+  r    <- acf(g, lag.max = ceiling(60 * fr / bpm_min) + 1, plot = FALSE)$acf[-1]
+  bpm  <- 60 * fr / seq_along(r)
+  peso <- exp(-0.5 * log2(bpm / 120)^2)                # preferencia por 120 BPM
+  posibles <- which(bpm >= bpm_min & bpm <= bpm_max)
+  mejor    <- posibles[which.max((r * peso)[posibles])]
+
+  c(bpm = bpm[mejor], fuerza = r[mejor])
+}
+```
+
+## Comprobación con un metrónomo
+
+Creamos golpes a un tempo conocido, con ruido de fondo, y vemos si lo recupera.
+
+```{r}
+metronomo <- function(bpm, dur = 30, fs = 22050) {
+  x <- rnorm(dur * fs, sd = 0.02)
+  golpe <- sin(2 * pi * 200 * (1:2000) / fs) * exp(-(1:2000) / 400)
+  for (i in round(seq(0.1, dur - 0.2, by = 60 / bpm) * fs))
+    x[i + 1:2000] <- x[i + 1:2000] + golpe
+  x
+}
+
+set.seed(1)
+sapply(c(60, 75, 90, 100, 120, 128, 140, 180), function(bpm) {
+  e <- curva_golpes(metronomo(bpm), 22050)
+  c(real = bpm, round(tempo_de_curva(e$golpes, e$fr), 2))
+})
+```
+
+Los tempos coinciden (la precisión es de 1 o 2 BPM, porque la curva tiene un valor cada 10 ms), salvo el de 180, que sale a la mitad (90): es la ambigüedad que comentábamos. Conviene tenerla en cuenta al interpretar los resultados, porque un género rápido puede aparecer con la mitad de su tempo.
+
+## Extracción en todas las canciones
+
+La columna `cancion` del índice es el número de fila de `limpias.rds`, y de ahí sacamos la ruta del audio original.
+
+```{r}
+limpias   <- readRDS("limpias.rds")
+canciones <- unique(indice[, c("cancion", "genero")])
+
+# comprobar que el índice y limpias.rds se corresponden
+stopifnot(all(as.character(limpias$genero[canciones$cancion]) == canciones$genero))
+
+extraer_tempo <- function(ruta, max_seg = 180, fs = 22050) {
+  # leer como máximo los 3 minutos centrales, en mono y a 22050 Hz
+  tmp <- tempfile(fileext = ".wav")
+  on.exit(unlink(tmp))
+  dur    <- av_media_info(ruta)$duration
+  inicio <- if (dur > max_seg) (dur - max_seg) / 2 else NULL
+  total  <- if (dur > max_seg) max_seg else NULL
+  av_audio_convert(ruta, tmp, channels = 1, sample_rate = fs,
+                   start_time = inicio, total_time = total, verbose = FALSE)
+  x <- readWave(tmp)@left / 2^15
+
+  e       <- curva_golpes(x, fs)
+  cancion <- tempo_de_curva(e$golpes, e$fr)
+
+  # tempo en ventanas de 10 s, cada 5 s
+  n       <- round(10 * e$fr)
+  inicios <- seq(1, length(e$golpes) - n + 1, by = round(n / 2))
+  local   <- sapply(inicios, function(i)
+    tempo_de_curva(e$golpes[i:(i + n - 1)], e$fr)["bpm"])
+
+  c(tempo_bpm    = unname(cancion["bpm"]),
+    tempo_sd     = sd(local, na.rm = TRUE),
+    tempo_fuerza = unname(cancion["fuerza"]))
+}
+```
+
+Esta celda es la que más tarda. Guarda el resultado cada 100 canciones: si se interrumpe, al volver a ejecutarla continúa donde se quedó. Los avisos de "Incorrect BOM value" se pueden ignorar.
+
+```{r}
+archivo_tempo <- "tempo_por_cancion.csv"
+tempo <- if (file.exists(archivo_tempo)) read.csv(archivo_tempo) else NULL
+pendientes <- setdiff(canciones$cancion, tempo$cancion)
+
+for (i in seq_along(pendientes)) {
+  res <- tryCatch(extraer_tempo(limpias$fichero[pendientes[i]]),
+                  error = function(e) {
+                    message("Fallo en la canción ", pendientes[i], ": ", conditionMessage(e))
+                    c(tempo_bpm = NA, tempo_sd = NA, tempo_fuerza = NA)
+                  })
+  tempo <- rbind(tempo, data.frame(cancion = pendientes[i], t(res)))
+
+  if (i %% 100 == 0 || i == length(pendientes)) {
+    write.csv(tempo, archivo_tempo, row.names = FALSE)
+    message(i, " de ", length(pendientes))
+  }
+}
+
+nrow(tempo) == nrow(canciones)   # debe dar TRUE
+```
+
+# Juntar y guardar
+
+Una fila por fragmento, con las mismas columnas de identificación que el resto del grupo.
+
+```{r}
+caracteristicas <- data.frame(
+  indice[, c("id", "cancion", "genero", "train")],
+  centroide[, c("centroide_media", "centroide_sd")],
+  tempo[match(indice$cancion, tempo$cancion),
+        c("tempo_bpm", "tempo_sd", "tempo_fuerza")],
+  row.names = NULL
+)
+write.csv(caracteristicas, "caracteristicas_tempo_centroide.csv", row.names = FALSE)
+
+nrow(caracteristicas) == nrow(indice)   # debe dar TRUE
+colSums(is.na(caracteristicas))         # debe dar 0 en todas
+head(caracteristicas)
+```
+
+# Diferencias entre géneros
+
+Solo con train. El centroide se analiza por fragmentos. El tempo, por canciones: como se repite en todos los fragmentos, contaríamos la misma canción varias veces.
+
+```{r}
+carac_train <- caracteristicas[caracteristicas$train, ]
+canc_train  <- carac_train[!duplicated(carac_train$cancion), ]
+
+var_centroide <- c("centroide_media", "centroide_sd")
+var_tempo     <- c("tempo_bpm", "tempo_sd", "tempo_fuerza")
+```
+
+## Medias por género
+
+```{r}
+medias <- merge(
+  aggregate(carac_train[, var_centroide], by = list(genero = carac_train$genero),
+            FUN = mean, na.rm = TRUE),
+  aggregate(canc_train[, var_tempo], by = list(genero = canc_train$genero),
+            FUN = mean, na.rm = TRUE))
+medias[, -1] <- round(medias[, -1], 2)
+medias[order(medias$centroide_media), ]
+```
+
+## Boxplots
+
+Ordenados por la mediana de cada género. Cuanto menos se solapen las cajas, mejor separa esa característica.
+
+```{r, fig.width=10, fig.height=12}
+par(mfrow = c(3, 2), mar = c(9, 4, 3, 1))
+for (v in c(var_centroide, var_tempo)) {
+  d     <- if (v %in% var_tempo) canc_train else carac_train
+  orden <- reorder(d$genero, d[, v], FUN = median, na.rm = TRUE)
+  boxplot(d[, v] ~ orden, las = 2, xlab = "", ylab = "", main = v, outline = FALSE)
+}
+par(mfrow = c(1, 1))
+```
+
+## ¿Qué característica diferencia mejor los géneros?
+
+El $R^2$ indica qué parte de la variación de cada característica se explica por el género: 0 es nada y 1 es todo.
+
+```{r}
+r2 <- sapply(c(var_centroide, var_tempo), function(v) {
+  d <- if (v %in% var_tempo) canc_train else carac_train
+  summary(lm(d[, v] ~ d$genero))$r.squared
+})
+round(sort(r2, decreasing = TRUE), 3)   # de mejor a peor
+```
+
+## Relación con el rolloff
+
+El centroide y el rolloff miden los dos el brillo del sonido, así que esperamos que estén muy correlacionados. Esta celda lo comprueba si está el archivo de Fran en la carpeta.
+
+```{r}
+if (file.exists("caracteristicas_rolloff.csv")) {
+  juntas <- merge(caracteristicas, read.csv("caracteristicas_rolloff.csv")[
+    , c("id", "rolloff_media", "rolloff_sd")], by = "id")
+  juntas <- juntas[juntas$train, ]
+  print(round(cor(juntas$centroide_media, juntas$rolloff_media, use = "complete.obs"), 3))
+}
+```
+
+# Conclusiones
+
+-   **De estas características, el centroide es la que mejor separa los géneros** ($R^2 = 0.54$ para la media y 0.49 para la desviación típica). La `tempo_fuerza` también es útil (0.45). En cambio, el valor del tempo apenas distingue géneros (`tempo_bpm`, 0.05).
+
+-   **La música clásica se distingue claramente del resto.** Sus cuatro géneros tienen un centroide medio de entre 925 y 1520 Hz, frente a los 2010–2710 Hz de los demás. Su brillo también cambia menos dentro de cada fragmento (`centroide_sd` de 190 a 415 Hz, frente a 590–860 Hz) y su pulso está menos marcado (`tempo_fuerza` de 0.10 a 0.29, frente a 0.35–0.59). Es lo esperable en música acústica y, en general, sin batería.
+-   **Solo es el género más oscuro** (925 Hz de media), igual que ocurría con el rolloff y con el ZCR.
+-   **Dance and house es el que más destaca fuera de la clásica:** tiene el centroide más alto (2706 Hz), el pulso más marcado (0.59) y el tempo más estable (`tempo_sd` de 12, cuando el resto está entre 19 y 32). La mitad de sus canciones está aproximadamente entre 105 y 128 BPM.
+-   **Urban tiene un tempo bastante concentrado,** más o menos entre 92 y 111 BPM en la mitad de sus canciones, pero su `tempo_sd` es alta (26) aunque el pulso está marcado (0.48). Probablemente no es que el tempo cambie, sino que su patrón rítmico admite varias lecturas y las ventanas de 10 s no siempre eligen la misma.
+-   **Indie, Rock y Pop se solapan** en casi todas las características (centroide medio entre 2013 y 2225 Hz), igual que Soul/RnB y Urban. Para separarlos harán falta otras, como los MFCC.
+
+## Limitaciones
+
+-   **El BPM es poco fiable cuando el pulso es débil.** En Opera, Solo y Chamber la `tempo_fuerza` media está entre 0.10 y 0.17, así que el máximo de la autocorrelación apenas destaca y el tempo que sale puede no corresponder al real. En Solo y Chamber, además, los valores son muy dispersos.
+-   **El tempo puede salir a la mitad o al doble** del real, como se ve con el metrónomo a 180 BPM.
+-   **En los momentos casi en silencio el centroide sube,** porque solo queda un ruido débil repartido por todas las frecuencias. Se ve al final del fragmento de ejemplo: el sonido se apaga y el centroide pasa de unos 1300 a 2700 Hz. Al rolloff le ocurre lo mismo.
+-   **El tempo se repite en todos los fragmentos de una canción,** así que no aporta información nueva en cada uno.
