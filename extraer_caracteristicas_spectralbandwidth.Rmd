@@ -1,0 +1,48 @@
+---
+title: 'Extracción de características: Spectral Bandwidth'
+author: "Ángel Lapeña López"
+date: "2026-12-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Spectral Bandwidth
+
+Vamos a definir qué es la *spectral bandwidth*. En primer lugar, hay dos conceptos muy cercanos el uno del otro que es necesario desambiguar:
+
+- **Spectral bandwidth**: es el rango de frecuencias *máximo* de una señal, $B = f_H - f_L,$ donde $f_H, f_L$ son las frecuencias máxima y mínima de la señal, respectivamente. Fuente: [wikipedia/bandwidth](https://en.wikipedia.org/wiki/Bandwidth_(signal_processing)){.uri}
+
+- **Spectral width**: es el rango de frecuencias *significativo*. La definición concreta de "significativo" depende de cada aplicación, pero el método usual es usando la *full width at half maximum* (la diferencia entre los dos valores de la variable independiente $x$ en los que la variable dependiente $y$ es igual a la mitad de su valor máximo), $\text{FWHM}$. Fuente: [wikipedia/width](https://en.wikipedia.org/wiki/Spectral_width){.uri}. Por lo tanto, hace falta una variable más en la que fijarnos, que nos permita definir la $\text{FWHM}$. Utilizaremos la amplitud de la onda.
+
+  - CORRECCION: You don't need "one more variable": FWHM is always defined on a function y(x). Here x is frequency and y is the spectrum, so you only need to say which spectrum. "La amplitud de la onda" is wrong, because the wave's amplitude depends on time, not frequency. You mean the magnitude of its Fourier transform, \|X(f)\|.
+
+AL PARECER NINGUNA ES CORRECTA. CORREGIR MAÑANA
+
+## Corrección de Claude
+
+A bigger issue: the definition
+
+In audio classification, "spectral bandwidth" usually means neither of your two definitions. It means how spread out the spectrum is around its centroid (this is what librosa computes):
+
+$$f_c = \frac{\sum_k f_k P_k}{\sum_k P_k}, \qquad B = \sqrt{\frac{\sum_k (f_k - f_c)^2 P_k}{\sum_k P_k}}$$
+
+FWHM works well for a spectrum with a single clear peak. Music has many peaks, so it can jump a lot with small changes in which one is highest. I'd use the centroid definition.
+
+Suggested text
+
+La spectral bandwidth mide cómo de dispersa está la energía de una señal en frecuencia alrededor de su centroide espectral $f_c$. Se calcula sobre el espectro de potencia $P_k = |X(f_k)|^2$ como la desviación típica de las frecuencias, ponderada por la potencia:
+
+$$B = \sqrt{\frac{\sum_k (f_k - f_c)^2 P_k}{\sum_k P_k}}, \qquad f_c = \frac{\sum_k f_k P_k}{\sum_k P_k}$$
+
+Un valor bajo indica energía concentrada cerca del centroide; uno alto, energía repartida en un rango amplio de frecuencias. No debe confundirse con el ancho de banda $f_H - f_L$ ni con la anchura a media altura (FWHM).
+
+librosa uses the magnitude \|X(f)\| by default rather than power. Either is fine if you say which, so change the text if you use magnitude.
+
+Compute B on short windows (about 20–50 ms), then summarize each 5 s clip with the mean and standard deviation. I haven't changed your file.
+
+# Extracción de la característica
+
+# Representación gráfica
