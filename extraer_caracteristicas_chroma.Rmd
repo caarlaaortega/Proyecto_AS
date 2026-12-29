@@ -103,10 +103,16 @@ extraer_chroma <- function(signal, fs, n_fft = 4096, hop = 1024) {
       chroma[,i] <- chroma[,i]/total
     }
   }
+  # Media de cada nota 
+  chroma_mean <- rowMeans(chroma)
   
-  rownames(chroma) <- c('Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
-                        'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si')
-  return(chroma)
+  # Desviación típica de cada nota
+  chroma_sd <- apply(chroma, 1, sd)
+  
+  chroma_features <- cbind(t(chroma_mean), t(chroma_sd)) # contaremos con 24 características
+  # por cada trozo de canción
+  
+  return(chroma_features)
   
 }
 ```
@@ -114,32 +120,79 @@ extraer_chroma <- function(signal, fs, n_fft = 4096, hop = 1024) {
 
 ```{r}
 # Aplicamos la función de antes al trozo de la canción :)
-chroma <- extraer_chroma(signal, fs)
-dim(chroma)
+chroma_features <- extraer_chroma(signal, fs)
+dim(chroma_features)
 ```
-Ahora vamos a resumir la información de cada trozo, y para ello, vamos a extraer la media y la desviación típica de cada nota. De este modo, contaremos con hasta 24 características por trozo, que se unirán al vector de características que estamos construyendo. 
 
 ```{r}
-library(tidyr)
-# Media de cada nota 
-chroma_mean <- rowMeans(chroma)
+## --- FUNCIÓN PARA CARGAR LOS FRAGMENTOS ---
 
-# Desviación típica de cada nota
-chroma_sd <- apply(chroma, 1, sd)
+cargar_fragmento <- function(ruta) {
 
-# Creamos el vector para las características de las Chroma Features
-features_chroma <- c(setNames(chroma_mean, 
-                              paste0('chroma_mean-', rownames(chroma))),
-                     setNames(chroma_sd,
-                              paste0('chroma_sd-', rownames(chroma))))
-print(features_chroma)
+  # Leer archivo WAV
+  audio <- tuneR::readWave(ruta)
 
-# Convertimos el vector en un dataframe tidy 
-df_chroma_features <- as.data.frame(as.table(features_chroma))
-names(df_chroma_features) <- c('ChromaFeatures', 'Values')
-df_chroma_features <- df_chroma_features %>% 
-  separate(ChromaFeatures, c('ChromaFeature', 'Nota'), sep='-')
-head(df_chroma_features)
+  # Obtener frecuencia de muestreo
+  fs <- audio@samp.rate
+
+  # Extraer las muestras del archivo actual
+  signal <- as.numeric(audio@left)
+
+  return(list(signal = signal, fs = fs))
+}
+```
+
+
+**Extracción de características a todo el conjunto de trozos - Chroma Features**
+
+```{r}
+## --- Aplicación sobre los conjuntos completos de train y test ---
+train <- indice[indice$train == TRUE, ]
+test <- indice[indice$train == FALSE, ]
+dim(train)
+dim(test)
+
+# Construimos la matriz de características para el conjunto de train: 
+caract_chroma_train <- matrix(NA, nrow = nrow(train), ncol = 24)
+
+for(i in 1:nrow(train)){
+  audio <- cargar_fragmento(train$archivo[i])
+  caract_chroma_train[i, ] <- extraer_chroma(audio$signal, audio$fs)
+}
+
+colnames(caract_chroma_train) <- c(paste0("Chroma",
+                                          c('Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
+                                            'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'),
+                                          "_media"),
+                                   paste0("Chroma", c('Do', 'Do#', 'Re', 'Re#', 
+                                                      'Mi', 'Fa','Fa#', 'Sol',
+                                                      'Sol#', 'La', 'La#', 'Si'), 
+                                          "_sd"))
+
+caract_chroma_train <- as.data.frame(caract_chroma_train)
+head(caract_chroma_train)
+
+# Construimos la matriz de características para el conjunto de test: 
+caract_chroma_test <- matrix(NA, nrow = nrow(test), ncol = 24)
+
+for(i in 1:nrow(test)){
+  audio <- cargar_fragmento(test$archivo[i])
+  caract_chroma_test[i, ] <- extraer_chroma(audio$signal, audio$fs)
+}
+
+colnames(caract_chroma_test) <- c(paste0("Chroma",
+                                          c('Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
+                                            'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'),
+                                          "_media"),
+                                   paste0("Chroma", c('Do', 'Do#', 'Re', 'Re#', 
+                                                      'Mi', 'Fa','Fa#', 'Sol',
+                                                      'Sol#', 'La', 'La#', 'Si'), 
+                                          "_sd"))
+
+caract_chroma_test <- as.data.frame(caract_chroma_test)
+head(caract_chroma_test)
+dim(caract_chroma_train)
+dim(caract_chroma_test)
 ```
 
 
