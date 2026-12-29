@@ -1,0 +1,214 @@
+---
+title: 'Extracción de características: Chroma Features'
+author: "Carla Ortega Fernández"
+date: "2026-12-28"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Chroma Features
+Las Chroma Features son características acústicas que describen el contenido tonal y armónico de una señal de audio. En música existen 12 clases de notas musicales: 
+_Do, Do#, Re, Re#, Mi, Fa, Fa#, Sol, Sol#, La, La#, Si_
+Los Chrma Features permiten estimar cuánta energía musical corresponde a cada una de estas 12 notas, independientemente de la octava en la que se encuentren. Estas pueden ayudar a identificar diferencias en el contenido armónico de las canciones. Por ejemplo: 
+
+- En **música clásica** se pueden observar estructuras armónicas y cambios tonales. 
+
+- En **jazz**, acordes complejos y variaciones armónicas. 
+
+- En **pop**, patrones armónicos relativamente repetitivos.
+
+- En **rock** repetición de acordes y progresiones. 
+
+- Y en **música electrónica**, patrones tonales repetitivos o contenido poco tonal. 
+
+No obstante, debemos tener en cuenta que los Chroma Features son sensibles a la tonalidad (dos canciones con la misma progresión de acordes pero transportadas a tonalidades diferentes pueden presentar vectores cromáticos distintos). Y dos canciones de géneros distintos pueden tener progresiones armónicas muy similares. Por ello, estas características no identifican directamente a un género musical. 
+
+
+## Extracción de las Chroma Features
+
+Para poder extraer las Chroma Features, deberemos usar la FFT, y para ello necesitamos las librerías tuneR y ggplot2. 
+
+```{r}
+## --- EJEMPLO DE PRUEBA CON UN TROZO DE UNA CANCIÓN ---
+library(tuneR)
+library(ggplot2)
+
+# Cargamos los datos y los visualizamos
+indice <- read.csv("trozos/indice_local.csv")
+
+indice$archivo <- file.path("trozos", indice$archivo)
+
+head(indice)
+
+audio <- readWave(indice$archivo[1])
+fs <- audio@samp.rate # frecencia de muestreo (Hz)
+signal <- audio@left
+# Las canciones ya han sido normalizadas: son todas de canal "mono", normalizadas
+# en amplitud y de duración de 5 segundos
+```
+
+**Función reutilizable para extraer las _Chroma Features_**
+
+```{r}
+## --- FUNCIÓN EXTRACCIÓN DE CHROMA FEATURES ---
+extraer_chroma <- function(signal, fs, n_fft = 4096, hop = 1024) {
+  # Número de ventanas completas
+  n_ventanas <- floor((length(signal) - n_fft)/hop) + 1
+  
+  if (n_ventanas < 1) {
+    stop('El fragmento de audio es demasiado corto')
+  }
+  
+  # Construimos una matriz de 12 notas por ventanas
+  chroma <- matrix(0, nrow = 12, ncol = n_ventanas)
+  
+  # Ventana de Hanning
+  ventana <- 0.5 - 0.5*cos(2*pi*(0:(n_fft - 1))/(n_fft - 1))
+  
+  # Frecuencias positivas de la FFT
+  frecuencias <- (0:(n_fft/2))*fs/n_fft
+  
+  # Seleccionar frecuencias musicales
+  validas <- which(frecuencias >= 65.4 & frecuencias <=2000)
+  
+  # Convertir las frecuencias a números MIDI
+  midi <- round(69 + 12*log2(frecuencias[validas]/440))
+  
+  # Convertir MIDI a clases cromáticas (0 = Do y así sucesivamente)
+  notas <- (midi%%12) + 1
+  
+  for (i in seq_len(n_ventanas)) {
+    inicio <- (i - 1)*hop + 1
+    fin <- inicio + n_fft - 1
+    fragmento <- signal[inicio:fin]
+    
+    # Aplicamos la ventana de Hanning definida
+    fragmento <- fragmento * ventana 
+    
+    # Calculamos la FFT
+    espectro <- fft(fragmento)
+    
+    # Calculamos la energía espectral y la agrupamos por nota
+    energia <- Mod(espectro[1:(n_fft/2 + 1)])^2
+    for (j in 1:12) {
+      chroma[j, i] <- sum(energia[validas][notas == j])
+    }
+    
+    # Normalizamos cada ventana
+    total <- sum(chroma[,i])
+    if (total>0) {
+      chroma[,i] <- chroma[,i]/total
+    }
+  }
+  # Media de cada nota 
+  chroma_mean <- rowMeans(chroma)
+  
+  # Desviación típica de cada nota
+  chroma_sd <- apply(chroma, 1, sd)
+  
+  chroma_features <- cbind(t(chroma_mean), t(chroma_sd)) # contaremos con 24 características
+  # por cada trozo de canción
+  
+  return(chroma_features)
+  
+}
+```
+
+
+```{r}
+# Aplicamos la función de antes al trozo de la canción :)
+chroma_features <- extraer_chroma(signal, fs)
+dim(chroma_features)
+```
+
+```{r}
+## --- FUNCIÓN PARA CARGAR LOS FRAGMENTOS ---
+
+cargar_fragmento <- function(ruta) {
+
+  # Leer archivo WAV
+  audio <- tuneR::readWave(ruta)
+
+  # Obtener frecuencia de muestreo
+  fs <- audio@samp.rate
+
+  # Extraer las muestras del archivo actual
+  signal <- as.numeric(audio@left)
+
+  return(list(signal = signal, fs = fs))
+}
+```
+
+
+**Extracción de características a todo el conjunto de trozos - Chroma Features**
+
+```{r}
+## --- Aplicación sobre los conjuntos completos de train y test ---
+train <- indice[indice$train == TRUE, ]
+test <- indice[indice$train == FALSE, ]
+dim(train)
+dim(test)
+
+# Construimos la matriz de características para el conjunto de train: 
+caract_chroma_train <- matrix(NA, nrow = nrow(train), ncol = 24)
+
+for(i in 1:nrow(train)){
+  audio <- cargar_fragmento(train$archivo[i])
+  caract_chroma_train[i, ] <- extraer_chroma(audio$signal, audio$fs)
+}
+
+colnames(caract_chroma_train) <- c(paste0("Chroma",
+                                          c('Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
+                                            'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'),
+                                          "_media"),
+                                   paste0("Chroma", c('Do', 'Do#', 'Re', 'Re#', 
+                                                      'Mi', 'Fa','Fa#', 'Sol',
+                                                      'Sol#', 'La', 'La#', 'Si'), 
+                                          "_sd"))
+
+caract_chroma_train <- as.data.frame(caract_chroma_train)
+head(caract_chroma_train)
+
+# Construimos la matriz de características para el conjunto de test: 
+caract_chroma_test <- matrix(NA, nrow = nrow(test), ncol = 24)
+
+for(i in 1:nrow(test)){
+  audio <- cargar_fragmento(test$archivo[i])
+  caract_chroma_test[i, ] <- extraer_chroma(audio$signal, audio$fs)
+}
+
+colnames(caract_chroma_test) <- c(paste0("Chroma",
+                                          c('Do', 'Do#', 'Re', 'Re#', 'Mi', 'Fa',
+                                            'Fa#', 'Sol', 'Sol#', 'La', 'La#', 'Si'),
+                                          "_media"),
+                                   paste0("Chroma", c('Do', 'Do#', 'Re', 'Re#', 
+                                                      'Mi', 'Fa','Fa#', 'Sol',
+                                                      'Sol#', 'La', 'La#', 'Si'), 
+                                          "_sd"))
+
+caract_chroma_test <- as.data.frame(caract_chroma_test)
+head(caract_chroma_test)
+dim(caract_chroma_train)
+dim(caract_chroma_test)
+```
+
+## Representación gráfica
+
+Vamos a representar gráficamente para el conjunto de train las Chroma Features:
+
+```{r}
+library(tidyr)
+
+caract_chroma_train %>%
+  pivot_longer(., names_to = 'Chroma', values_to = 'Valor',
+               cols = 1:24, names_prefix = 'Chroma') %>%
+  separate(., Chroma, c('Nota', 'Calculo'), sep = '_')
+```
+
+
+
+
+

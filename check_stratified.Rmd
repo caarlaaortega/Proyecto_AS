@@ -1,0 +1,58 @@
+---
+title: "check_stratified"
+output: html_document
+---
+
+¿Están estratificados los conjuntos de train/test?
+
+```{r}
+library(tidyr)
+library(dplyr)
+library(ggplot2)
+
+limpias <- readRDS("limpias.rds")
+```
+
+# Conjunto antes de preprocesar
+
+Plot
+
+```{r}
+ggplot(limpias) + geom_bar(aes(genero)) + 
+  labs(title="Total") +
+  theme(axis.text.x = element_text(angle=45, hjust=1))
+```
+
+```{r}
+ggplot(limpias %>% filter(train==TRUE)) + geom_bar(aes(genero)) + 
+  labs(title="Train split") +
+  theme(axis.text.x = element_text(angle=45, hjust=1))
+```
+```{r}
+ggplot(limpias %>% filter(train==FALSE)) + geom_bar(aes(genero)) + 
+  labs(title="Test split") +
+  theme(axis.text.x = element_text(angle=45, hjust=1))
+```
+
+# Conjunto preprocesado
+
+Canciones normalizadas y cortadas a trozos (correr `obtener_fragmentos.Rmd`)
+
+```{r}
+indice <- read.csv("indice_trozos.csv")
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+```
+
+```{r}
+ggplot(train %>% filter(train==TRUE)) + geom_bar(aes(genero)) + 
+  labs(title="Train split") +
+  theme(axis.text.x = element_text(angle=45, hjust=1))
+```
+
+```{r}
+ggplot(test %>% filter(train==FALSE)) + geom_bar(aes(genero)) + 
+  labs(title="Test split") +
+  theme(axis.text.x = element_text(angle=45, hjust=1))
+```
+

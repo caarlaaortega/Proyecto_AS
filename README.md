@@ -81,3 +81,34 @@ Recordamos que la info de train y test está en el .rds o en su defecto en el .c
 # Disclaimer
 
 Para la extracción de caracaterísticas te recomiendo que no cargues todos los audios a la vez porque ocuparían unos 11 GB de memoria. Léelos de uno en uno, calcula lo que necesites y quédate solo con el resultado.
+
+# Explicación del código
+
+Javi ya ha hecho un primer pre-procesado por su cuenta que no hace falta que corra el usuario. Al ejecutar `exe_normaliza.R`, se genera un `limpias.rds` con los índices de las canciones, y donde ya se ha hecho un split en train/test de 70%/30%.
+
+Así, el usuario sólo tiene que ejecutar `obtener_fragmentos.Rmd`. 
+
+## obtener_fragmentos.Rmd
+
+Aquí se hace una llamada a `exportar_trozos()`, que hace:
+
+> For each song in limpias
+> 
+> It first normalizes the audio with normalizar():
+> - Converts it to mono at 22050 Hz.
+> - Removes any constant offset, so the signal is centred on 0.
+> - Trims silence at the start and end only.
+> - Scales it so every song has the same average loudness (RMS 0.03). This stops a classifier from telling genres apart just by recording volume.
+> 
+> Then it cuts the clips with trocear(). The song is divided into n_frag equal parts, and the middle 5 seconds of each part are kept. The clips therefore cover the whole song without overlapping. For example, a 180 s song with n_frag = 6 gives six 30 s parts, and the first clip is seconds 12.5 to 17.5.
+
+Notar que la división en train/test se ha hecho ANTES de preprocesar (normalizar y trocear) los datos. Explicación:
+
+> Both splits are stratified by song (70% of each genre in train, 30% in test). What you see in the plots is that train is also balanced and test is not.
+>
+> - Train is balanced because every genre gets exactly 1280 clips, with more clips per song for the smaller genres.
+> - Test is unbalanced because every song gives 6 clips, so genres with more songs have more clips (Rock 720, Symphony 180).
+
+Es decir, cada género está dividido en la misma proporción en train/test, y luego train se ha balanceado pero test no.
+
+> *The usual rule*: test should reflect the data you expect the model to face, and you handle imbalance through the metric. Balancing is mainly a training technique, because it changes what the model learns. In test it only changes how much each genre counts in the score.

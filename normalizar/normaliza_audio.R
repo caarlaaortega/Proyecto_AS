@@ -143,6 +143,16 @@ exportar_trozos <- function(canciones, raiz = NULL, carpeta = "trozos") {
   if (!is.null(raiz)) {
     rel   <- sub("^.*?/(?=[12]_[^/]*/\\d+_)", "", rutas, perl = TRUE)
     rutas <- file.path(raiz, rel)
+    # El zip trae algunos géneros en subcarpetas (11_rock/21_Soft Rock/...) y
+    # limpias.rds no las incluye: se busca por carpeta de género + nombre
+    perdidas <- which(!file.exists(rutas))
+    if (length(perdidas) > 0) {
+      clave <- function(r) paste(sub("^([^/]*/[^/]*)/.*$", "\\1", r), basename(r))
+      hay   <- list.files(raiz, pattern = FORMATOS, recursive = TRUE,
+                          ignore.case = TRUE)
+      j     <- match(clave(rel[perdidas]), clave(hay))
+      rutas[perdidas[!is.na(j)]] <- file.path(raiz, hay[j[!is.na(j)]])
+    }
   }
   faltan <- sum(!file.exists(rutas))
   if (faltan > 0) stop("No se encuentran ", faltan, " audios. Revisa la ruta.")
