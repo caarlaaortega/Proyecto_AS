@@ -13,7 +13,7 @@ library(av)        # leer los mp3 (solo para el tempo)
 ## Cargar train y test
 
 ```{r}
-indice <- read.csv("indice_trozos.csv")
+indice <- read.csv("../indice_trozos.csv")
 
 train <- indice[indice$train, ]
 test  <- indice[!indice$train, ]
@@ -84,7 +84,7 @@ specprop(spec(v, f = fs, wl = wlen, wn = "hanning", plot = FALSE), f = fs)$cent
 ## Ejemplo con un fragmento
 
 ```{r, fig.width=10, fig.height=6}
-w  <- readWave(file.path("trozos", train$archivo[1]))
+w  <- readWave(file.path("../trozos", train$archivo[1]))
 x  <- w@left / 2^15
 fs <- w@samp.rate
 CEN <- calcular_centroide(x, fs)
@@ -105,7 +105,7 @@ par(mfrow = c(1, 1))
 
 ```{r}
 extraer_centroide <- function(archivo) {
-  w   <- readWave(file.path("trozos", archivo))
+  w   <- readWave(file.path("../trozos", archivo))
   CEN <- calcular_centroide(w@left / 2^15, w@samp.rate)
 
   c(centroide_media = mean(CEN, na.rm = TRUE),
@@ -136,11 +136,11 @@ Es la velocidad del pulso de la música, en pulsaciones por minuto (*beats per m
 
 ## ¿Cómo se calcula?
 
-En el Tema 4 se usa la autocorrelación para encontrar el periodo de la voz. Aquí la idea es la misma, pero no se busca el periodo de la onda, sino el de los **golpes**:
+En el Tema 4 se usa la autocorrelación para encontrar el periodo de la voz. Así que vamos a usar la misma idea, pero no se busca el periodo de la onda, sino el de los **golpes**:
 
 1. **Curva de golpes.** Calculamos el espectro cada 10 ms, lo agrupamos en 40 bandas de frecuencia (escala mel) y medimos cuánto aumenta la energía respecto al instante anterior. Solo contamos los aumentos: cada vez que entra una nota o un golpe de batería, la curva tiene un pico.
 2. **Autocorrelación** de esa curva. Si los golpes se repiten cada $P$ segundos, hay un máximo en el retardo $P$.
-3. **Tempo:** $BPM = 60 / P$. Buscamos entre 40 y 220 BPM.
+3. **Tempo:** $BPM = 60 / P$. Esperamos entre 40 y 220 BPM.
 
 Un ritmo que se repite cada 0,5 s también se repite cada 1 s, así que 120 y 60 BPM dan máximos parecidos. Para decidir, damos algo más de peso a los tempos cercanos a 120 BPM, que son los más habituales.
 
@@ -210,14 +210,14 @@ sapply(c(60, 75, 90, 100, 120, 128, 140, 180), function(bpm) {
 })
 ```
 
-Los tempos coinciden (la precisión es de 1 o 2 BPM, porque la curva tiene un valor cada 10 ms), salvo el de 180, que sale a la mitad (90): es la ambigüedad que comentábamos. Conviene tenerla en cuenta al interpretar los resultados, porque un género rápido puede aparecer con la mitad de su tempo.
+Los tempos coinciden (la precisión es de 1 o 2 BPM, porque la curva tiene un valor cada 10 ms), salvo el de 180, que sale a la mitad (90) que es la ambigüedad que comentábamos. Conviene tenerla en cuenta al interpretar los resultados, porque un género rápido puede aparecer con la mitad de su tempo.
 
 ## Extracción en todas las canciones
 
 La columna `cancion` del índice es el número de fila de `limpias.rds`, y de ahí sacamos la ruta del audio original.
 
 ```{r}
-limpias   <- readRDS("limpias.rds")
+limpias   <- readRDS("../limpias.rds")
 canciones <- unique(indice[, c("cancion", "genero")])
 
 # comprobar que el índice y limpias.rds se corresponden
@@ -294,7 +294,7 @@ head(caracteristicas)
 
 # Diferencias entre géneros
 
-Solo con train. El centroide se analiza por fragmentos. El tempo, por canciones: como se repite en todos los fragmentos, contaríamos la misma canción varias veces.
+Solo con train. El centroide se analiza por fragmentos, mientras que el tempo, por canciones y como se repite en todos los fragmentos, contaríamos la misma canción varias veces.
 
 ```{r}
 carac_train <- caracteristicas[caracteristicas$train, ]
@@ -360,14 +360,19 @@ if (file.exists("caracteristicas_rolloff.csv")) {
 -   **De estas características, el centroide es la que mejor separa los géneros** ($R^2 = 0.54$ para la media y 0.49 para la desviación típica). La `tempo_fuerza` también es útil (0.45). En cambio, el valor del tempo apenas distingue géneros (`tempo_bpm`, 0.05).
 
 -   **La música clásica se distingue claramente del resto.** Sus cuatro géneros tienen un centroide medio de entre 925 y 1520 Hz, frente a los 2010–2710 Hz de los demás. Su brillo también cambia menos dentro de cada fragmento (`centroide_sd` de 190 a 415 Hz, frente a 590–860 Hz) y su pulso está menos marcado (`tempo_fuerza` de 0.10 a 0.29, frente a 0.35–0.59). Es lo esperable en música acústica y, en general, sin batería.
--   **Solo es el género más oscuro** (925 Hz de media), igual que ocurría con el rolloff y con el ZCR.
+
 -   **Dance and house es el que más destaca fuera de la clásica:** tiene el centroide más alto (2706 Hz), el pulso más marcado (0.59) y el tempo más estable (`tempo_sd` de 12, cuando el resto está entre 19 y 32). La mitad de sus canciones está aproximadamente entre 105 y 128 BPM.
+
 -   **Urban tiene un tempo bastante concentrado,** más o menos entre 92 y 111 BPM en la mitad de sus canciones, pero su `tempo_sd` es alta (26) aunque el pulso está marcado (0.48). Probablemente no es que el tempo cambie, sino que su patrón rítmico admite varias lecturas y las ventanas de 10 s no siempre eligen la misma.
+
 -   **Indie, Rock y Pop se solapan** en casi todas las características (centroide medio entre 2013 y 2225 Hz), igual que Soul/RnB y Urban. Para separarlos harán falta otras, como los MFCC.
+
 
 ## Limitaciones
 
 -   **El BPM es poco fiable cuando el pulso es débil.** En Opera, Solo y Chamber la `tempo_fuerza` media está entre 0.10 y 0.17, así que el máximo de la autocorrelación apenas destaca y el tempo que sale puede no corresponder al real. En Solo y Chamber, además, los valores son muy dispersos.
+
 -   **El tempo puede salir a la mitad o al doble** del real, como se ve con el metrónomo a 180 BPM.
--   **En los momentos casi en silencio el centroide sube,** porque solo queda un ruido débil repartido por todas las frecuencias. Se ve al final del fragmento de ejemplo: el sonido se apaga y el centroide pasa de unos 1300 a 2700 Hz. Al rolloff le ocurre lo mismo.
+
+-   **En los momentos casi en silencio el centroide sube,** porque solo queda un ruido débil repartido por todas las frecuencias. En el fragmento de ejemplo el sonido baja y el centroide pasa de unos 1300 a 2700 Hz.
 -   **El tempo se repite en todos los fragmentos de una canción,** así que no aporta información nueva en cada uno.
