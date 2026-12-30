@@ -11,38 +11,108 @@ knitr::opts_chunk$set(echo = TRUE)
 
 # Spectral Bandwidth
 
-Vamos a definir qué es la *spectral bandwidth*. En primer lugar, hay dos conceptos muy cercanos el uno del otro que es necesario desambiguar:
+Vamos a definir qué es la *spectral bandwidth* (SB). En el contexto de análisis de señales, esta característica es complementaria al *spectral centroid* (SC). Si el SC es el "centro de masas" del espectro de frecuencias de una señal, la SB mide cómo de repartido está el espectro alrededor de ese centroide. Utilizando la misma notación que Javi:
 
-- **Spectral bandwidth**: es el rango de frecuencias *máximo* de una señal, $B = f_H - f_L,$ donde $f_H, f_L$ son las frecuencias máxima y mínima de la señal, respectivamente. Fuente: [wikipedia/bandwidth](https://en.wikipedia.org/wiki/Bandwidth_(signal_processing)){.uri}
+$$
+B = \sqrt{\frac{\sum_{k=0}^{N/2-1}(f_k-C)^2\vert X(k)\vert}{\sum_{k=0}^{N/2-1}\vert X(k)\vert}}
+$$
 
-- **Spectral width**: es el rango de frecuencias *significativo*. La definición concreta de "significativo" depende de cada aplicación, pero el método usual es usando la *full width at half maximum* (la diferencia entre los dos valores de la variable independiente $x$ en los que la variable dependiente $y$ es igual a la mitad de su valor máximo), $\text{FWHM}$. Fuente: [wikipedia/width](https://en.wikipedia.org/wiki/Spectral_width){.uri}. Por lo tanto, hace falta una variable más en la que fijarnos, que nos permita definir la $\text{FWHM}$. Utilizaremos la amplitud de la onda.
+donde $f_k=kf_s/N$ es es la frecuencia del bin $k$, $f_s$ es la frecuencia de muestreo, $X(k)$ es la transformada de fourier discreta (FFT) de la muestra $k$ y $N$ es el número de muestras que hay dentro de una ventana. Asimismo, estamos asumiendo que dividimos nuestra señal (trozos de 5 segundos de las canciones) en ventanas, por ejemplo de Hanning.
 
-  - CORRECCION: You don't need "one more variable": FWHM is always defined on a function y(x). Here x is frequency and y is the spectrum, so you only need to say which spectrum. "La amplitud de la onda" is wrong, because the wave's amplitude depends on time, not frequency. You mean the magnitude of its Fourier transform, \|X(f)\|.
+Por completitud, recordamos a continuación la definición de *spectral centroid*:
 
-AL PARECER NINGUNA ES CORRECTA. CORREGIR MAÑANA
+$$C = \frac{\sum_{k=0}^{N/2-1} f_k\,|X(k)|}{\sum_{k=0}^{N/2-1} |X(k)|}.$$
 
-## Corrección de Claude
+## Nota: desambiguación
 
-A bigger issue: the definition
+En internet hay otros "tipos" de *spectral bandwidth* que pueden confundirse. Vamos a mostrarlos y a definirlos, con el objetivo de desambiguar nuestra definición.
 
-In audio classification, "spectral bandwidth" usually means neither of your two definitions. It means how spread out the spectrum is around its centroid (this is what librosa computes):
+- **Spectral bandwidth** (sí, se llama igual, pero fuera del contexto de análisis de señales): es el rango de frecuencias *máximo* de una señal, $B = f_H - f_L,$ donde $f_H, f_L$ son las frecuencias máxima y mínima de la señal, respectivamente. Fuente: [wikipedia/bandwidth](https://en.wikipedia.org/wiki/Bandwidth_(signal_processing)){.uri}
 
-$$f_c = \frac{\sum_k f_k P_k}{\sum_k P_k}, \qquad B = \sqrt{\frac{\sum_k (f_k - f_c)^2 P_k}{\sum_k P_k}}$$
-
-FWHM works well for a spectrum with a single clear peak. Music has many peaks, so it can jump a lot with small changes in which one is highest. I'd use the centroid definition.
-
-Suggested text
-
-La spectral bandwidth mide cómo de dispersa está la energía de una señal en frecuencia alrededor de su centroide espectral $f_c$. Se calcula sobre el espectro de potencia $P_k = |X(f_k)|^2$ como la desviación típica de las frecuencias, ponderada por la potencia:
-
-$$B = \sqrt{\frac{\sum_k (f_k - f_c)^2 P_k}{\sum_k P_k}}, \qquad f_c = \frac{\sum_k f_k P_k}{\sum_k P_k}$$
-
-Un valor bajo indica energía concentrada cerca del centroide; uno alto, energía repartida en un rango amplio de frecuencias. No debe confundirse con el ancho de banda $f_H - f_L$ ni con la anchura a media altura (FWHM).
-
-librosa uses the magnitude \|X(f)\| by default rather than power. Either is fine if you say which, so change the text if you use magnitude.
-
-Compute B on short windows (about 20–50 ms), then summarize each 5 s clip with the mean and standard deviation. I haven't changed your file.
+- **Spectral width**: es el rango de frecuencias *significativo*. La definición concreta de "significativo" depende de cada aplicación, pero el método usual es usando la *full width at half maximum* (la diferencia entre los dos valores de la variable independiente $x$ en los que la variable dependiente $y$ es igual a la mitad de su valor máximo), $\text{FWHM}$. Fuente: [wikipedia/width](https://en.wikipedia.org/wiki/Spectral_width){.uri}.
 
 # Extracción de la característica
 
+Implementación:
+
+```{r}
+
+spectral_centroid_and_bandwidth <- function(x, fs, wl_t = 0.1, ovl = 0.5) {
+  wl <- 2 * floor(wl_t * fs / 2) # window length: segundos -> muestras
+  stopifnot(wl >= 2, length(x) >= wl, ovl >= 0, ovl < 1)
+  
+  salto   <- max(1, round(wl * (1 - ovl)))
+  inicios <- seq(1, length(x) - wl + 1, by = salto)
+  
+  # una ventana por columna
+  tramas <- matrix(x[outer(0:(wl - 1), inicios, "+")], nrow = wl) * ftwindow(wl, wn = "hanning") # Cada columna son los índices de cada ventana
+  
+  k    <- seq_len(wl / 2) # Nos quedamos la mitad de indices (son los únicos que importan)
+  amp  <- Mod(mvfft(tramas))[k, , drop = FALSE] # drop=F devuelve siempre una matriz
+  frec <- (k - 1) * fs / wl
+  
+  total <- colSums(amp)
+  cent  <- drop(frec %*% amp) / total             # NaN si hay silencio total
+  desv  <- outer(frec, cent, "-")                 # f_k - C, una columna por ventana
+  bw    <- sqrt(colSums(desv^2 * amp) / total)
+  
+  list(centroides      = cent,
+       centroide_media = mean(cent, na.rm = TRUE),
+       centroide_sd    = sd(cent,   na.rm = TRUE),
+       bandwidths      = bw,
+       bandwidth_media = mean(bw,   na.rm = TRUE),
+       bandwidth_sd    = sd(bw,     na.rm = TRUE))
+}
+```
+
+Ejemplo con un fragmento
+
+```{r, fig.width=10, fig.height=6}
+filename <- train$archivo[1]
+w  <- readWave(file.path("./trozos", filename))
+x  <- w@left / 2^15
+fs <- w@samp.rate
+results <- spectral_centroid_and_bandwidth(x, fs)
+
+CEN <- results$centroides
+length(CEN) # 99 ventanas
+results$centroide_media  # centroide_media
+results$centroide_sd    # centroide_sd
+
+par(mfrow = c(3, 1), mar = c(4, 4, 2, 1))
+plot((seq_along(x) - 1) / fs, x, type = "l", xlab = "Tiempo (s)", ylab = "Amplitud",
+     main = paste(train$id[1], "-", train$genero[1]))
+plot((seq_along(CEN) - 0.5) * wlen / 2 / fs, CEN, type = "l",
+     xlab = "Tiempo (s)", ylab = "Centroide (Hz)")
+plot((seq_along(CEN) - 0.5) * wlen / 2 / fs, results$bandwidths, type = "l",
+     xlab = "Tiempo (s)", ylab = "Bandwidth (Hz)")
+```
+
+```{r}
+# Escucharlo:
+system2("xdg-open", file.path("trozos", filename))
+```
+
+Conclusiones:
+
+- En la música, la mayor parte de la energía está en las frecuencias bajas. Cuando aparece energía aguda, el centroide sube y, al mismo tiempo, el espectro se ensancha (porque ahora abarca desde los graves hasta los agudos).
+
+<!-- -->
+
+- 0-0.5s: ambos suben.
+
+- 0.5-4s: el centroide sube y después baja, pero la bandwidth permanece aprox. eStable.
+
+- 4-5s: ambos suben. El sonido tiende a ruido blanco.
+
+QUEDA EXTRAER TODAS LAS CARACTERISTICAS.
+
 # Representación gráfica
+
+# Bibliografía
+
+- [https://librosa.org/doc/latest/api/generated/librosa.feature.spectral_bandwidth.html](https://librosa.org/doc/latest/api/generated/librosa.feature.spectral_bandwidth.html#id2){.uri}
+
+- Klapuri, A., & Davy, M. (Eds.). (2007). Signal processing methods for music transcription, chapter 5. Springer Science & Business Media.
+
+- Tzanetakis y Cook (2002)
