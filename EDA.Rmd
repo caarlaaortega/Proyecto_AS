@@ -1,0 +1,153 @@
+---
+title: 'Exploratory Data Analysis'
+author: "Ángel Lapeña López y Carla Ortega Fernández"
+date: "2026-12-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Prerrequesitos
+
+- Descargar los datos (leer `README.md`, ejecutar `obtener_fragmentos.Rmd` y descargar los archivos extra del género urbano (WeTransfer)).
+
+# Introducción
+
+> **Objetivo**: clasificar el género musical de una canción.
+
+El dataset se trata de una serie de archivos de audio `.wav` correspondientes a canciones que se pueden encontrar en `data/audio/`. Dentro de esta carpeta se encuentran los subdirectorios correspondientes a cada género. Hay tres tipos de géneros musicales:
+
+1.  Clásico y no clásico.
+2.  Género (ópera, sinfonía, indie, pop, rock...)
+3.  Subgénero (por ejemplo, dentro de rock podemos encontrar *soft rock* y *adult alternative rock*, entre otros).
+
+Para simplificar el modelo de clasificación, ignoraremos los niveles 1 y 3. Sólo consideraremos los géneros del nivel 2 de la clasificación anterior: `Symphony`, `Opera`, `Solo`, `Chamber`, `Pop`, `Dance&House`, `Indie`, `Soul or R&B`, `Rock`, `Urban`. Todas las canciones son libres a excepción de las del género `Urban`, que son las que se han descargado a parte.
+
+Una canción es un archivo de audio bastante complejo en sí mismo y puede contener imperfecciones. Con objeto de extraer una serie de características acústicas de alta calidad de estos archivos que faciliten la tarea clasificadora al modelo, se necesita realizar un preprocesado de los archivos de audio. Este consiste en:
+
+1.  Transformar los audios estéreo en monocanal, definir una frecuencia de muestreo de 22050 Hz, normalizar los audios y recortar los silencios iniciales y finales.
+2.  Dividir en dos *splits*: *train* y *test*, en proporción 70%/30%.
+3.  Extraer de cada canción una serie de segmentos de 5 segundos de manera que en el conjunto de *train* hay 1280 trozos en total, balanceados todos los géneros, y en *test* hay 6 trozos por canción.
+4.   Seleccionamos una cantidad de trozos de cada genero en *train* de manera que el dataset esté balanceado.
+
+El resultado de este preprocesado se encuentra en la carpeta `trozos/`, y más concretamente en el archivo `trozos/indice_local.csv`. Es con estos datos a partir de los que se han extraído todas las posteriores características.
+
+# Carga de los datos
+
+En primer lugar, se deben cargar los resultados de todas las características extraídas.
+
+```{r}
+
+```
+
+Y juntarlas en un mismo `data.frame`.
+
+```{r}
+
+```
+
+# Integridad de los datos
+
+¿Hay alguna canción compartida entre train y test? (Esperemos que no)
+
+```{r}
+
+```
+
+Análisis de `NA` y duplicados.
+
+```{r}
+
+```
+
+Análisis de valores imposibles en las características.
+
+```{r}
+
+```
+
+# Composición del dataset
+
+Distribución de canciones antes de preprocesar.
+
+```{r}
+# Plot del número de canciones por género.
+```
+
+Distribución del dataset después del preprocesado.
+
+```{r}
+# Plot del número de trozos por género en train y test.
+```
+
+# Exploración inicial de los audios
+
+- Uno o dos plots de la forma de la onda y del espectograma por cada género como ejemplo. Añadimos el código para poder escucharla fácilmente.
+
+  - Evolución temporal de las características en esos ejemplos
+
+  - Analizar casos extraños/problemáticos: silencios, fundidos, ruido (si hay).
+
+# Análisis univariante
+
+- Estadísticos descriptivos (medias, medianas, std, cuartiles...) de cada característica.
+
+  - Boxplots
+
+  - Histogramas (añadir el cálculo de tercer y cuartos momentos?)
+
+  - Lo que veamos necesario en cada característica
+
+- Escuchar los trozos extremos para ver si son errores
+
+# Análisis univariante por género
+
+- Repetir lo anterior, pero ahora para cada género con el objetivo de comparar y ver si podemos identificar algún patrón o algo que sea diferenciador de género.
+
+- Quizás sea buena idea agrupar los análisis según lo que miden (Claude):
+
+  - Intensidad: RMS (ojo, la normalización le quita parte de la información)
+
+  - Timbre y brillo: ZCR, centroide, bandwidth, rolloff y MFCC
+
+  - Armonía: chroma
+
+  - Ritmo: tempo, analizado **por canción**
+
+# Análisis bivariante
+
+- Matriz de correlaciones
+
+- "Redundancia, sobre todo entre ZCR, centroide, bandwidth y rolloff" (????)
+
+# Análisis multivariante
+
+- PCA??
+
+- Claude:
+
+  - Estandarización
+
+  - PCA: varianza explicada y *loadings*
+
+  - LDA y t-SNE o UMAP para visualizar la separación entre géneros
+
+  - Dendrograma de géneros según sus medias
+
+- Claude: Capacidad discriminatoria
+
+  - $R^2$ o ANOVA por característica (Kruskal-Wallis si no hay normalidad)
+
+  - Pares de géneros más difíciles de separar
+
+# Conclusiones
+
+- Claude:
+
+  - Características que conservar, combinar o descartar
+
+  - Transformaciones y escalado
+
+  - Validación cruzada agrupando por canción y métrica para el test desbalanceado
