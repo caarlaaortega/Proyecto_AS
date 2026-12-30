@@ -36,7 +36,6 @@ En internet hay otros "tipos" de *spectral bandwidth* que pueden confundirse. Va
 Implementación:
 
 ```{r}
-
 spectral_centroid_and_bandwidth <- function(x, fs, wl_t = 0.1, ovl = 0.5) {
   wl <- 2 * floor(wl_t * fs / 2) # window length: segundos -> muestras
   stopifnot(wl >= 2, length(x) >= wl, ovl >= 0, ovl < 1)
@@ -68,10 +67,15 @@ spectral_centroid_and_bandwidth <- function(x, fs, wl_t = 0.1, ovl = 0.5) {
 Ejemplo con un fragmento
 
 ```{r, fig.width=10, fig.height=6}
+indice <- read.csv("../trozos/indice_local.csv")
+train <- indice[indice$train, ]
+test  <- indice[!indice$train, ]
+
 filename <- train$archivo[1]
-w  <- readWave(file.path("./trozos", filename))
+w  <- readWave(file.path("../trozos", filename))
 x  <- w@left / 2^15
 fs <- w@samp.rate
+wlen<-0.1*fs
 results <- spectral_centroid_and_bandwidth(x, fs)
 
 CEN <- results$centroides
@@ -96,18 +100,37 @@ system2("xdg-open", file.path("trozos", filename))
 Conclusiones:
 
 - En la música, la mayor parte de la energía está en las frecuencias bajas. Cuando aparece energía aguda, el centroide sube y, al mismo tiempo, el espectro se ensancha (porque ahora abarca desde los graves hasta los agudos).
-
-<!-- -->
-
 - 0-0.5s: ambos suben.
-
 - 0.5-4s: el centroide sube y después baja, pero la bandwidth permanece aprox. eStable.
-
 - 4-5s: ambos suben. El sonido tiende a ruido blanco.
 
-QUEDA EXTRAER TODAS LAS CARACTERISTICAS.
+# Extracción en masa
 
-# Representación gráfica
+Función auxiliar:
+
+```{r}
+extraer_bandwidth <- function(archivo) {
+  w   <- readWave(file.path("../trozos", archivo))
+  res <- spectral_centroid_and_bandwidth(w@left / 2^15, w@samp.rate)
+  unlist(res[c("centroide_media", "centroide_sd", "bandwidth_media", "bandwidth_sd")])
+}
+```
+
+Extracción de características en todo el dataset. AVISO: Puede durar mucho. En mi laptop con linux y 8 cores ha tardado \~3 min. Pero si estás en Windows puede tardar \~25 min.
+
+```{r}
+indice <- read.csv("../trozos/indice_local.csv")
+
+# Lo paralelizamos para que vaya más rápido.
+filas <- parallel::mclapply(indice$archivo, extraer_bandwidth, mc.cores = max(1, parallel::detectCores() - 1)) # No Windows OS
+
+caracteristicas <- cbind(indice[, c("id", "cancion", "genero", "train")], do.call(rbind, filas))
+write.csv(caracteristicas, "caracteristicas_bandwidth.csv", row.names = FALSE)
+
+nrow(caracteristicas) == nrow(indice)   # debe dar TRUE
+colSums(is.na(caracteristicas))         # debería dar 0 en todas
+
+```
 
 # Bibliografía
 
